@@ -352,16 +352,16 @@ sudo ./scripts/build-dualboot-prime4.sh --install-deps
 <span class="c"># 4. sama wtyczka 1.1.0 (statyczne helpery armv7 + arm64)</span>
 ./scripts/build-dual-os-switch.sh</pre>
 
-    <h3>Wgranie na konsolę</h3>
-    <pre><span class="c"># skrypty + assety runtime</span>
-sh deploy/prime4-enginex/install-on-deck.sh root@&lt;IP_KONSOLI&gt;
+    <h3>Wgranie na konsolę (Windows / WinSCP)</h3>
+    <pre><span class="c"># 1. skopiuj przez WinSCP w trybie BINARY do /data (NIE rozpakowuj na Windows —
+#    rootfs zawiera symlinki):</span>
+prime4-enginex-rkb.tar.gz
+rbx3-run.tar.gz
+xz-run.tar.gz
+install-bundle-on-deck.sh
 
-<span class="c"># rootfs modeli (na konsoli)</span>
-mkdir -p /data/rbx3-run /data/xz-run
-tar -xzpf /data/rbx3-run.tar.gz -C /data/rbx3-run
-tar -xzpf /data/xz-run.tar.gz  -C /data/xz-run
-chown -R 0:0 /data/enginex/rkb /data/rbx3-run /data/xz-run
-enginex-rkb-switch validate</pre>
+<span class="c"># 2. jedno polecenie na konsoli (SSH): rozpakowanie + uprawnienia + walidacja</span>
+ssh root@&lt;IP_KONSOLI&gt; 'sh /data/install-bundle-on-deck.sh'</pre>
 
     <table>
       <thead><tr><th>Folder na konsoli</th><th>Źródło</th><th>Wymagania</th></tr></thead>

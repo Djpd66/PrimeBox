@@ -249,7 +249,7 @@ func (c *controller) runBootAuto() {
 		return
 	}
 	// Boot the remembered model only if the installed runtime still offers it.
-	if bootModel != "" && hasModel(readMetaModels(c.rkbDir), bootModel) {
+	if bootModel != "" && hasModel(c.availableModels(), bootModel) {
 		if err := c.writeModelMarker(bootModel); err != nil {
 			c.setLastError("boot auto-switch: cannot record model: " + err.Error())
 			return
@@ -470,7 +470,7 @@ func (c *controller) Status() statusResponse {
 
 	var models []runtimeModel
 	if installed {
-		models = readMetaModels(c.rkbDir)
+		models = c.availableModels()
 	}
 	if models == nil {
 		models = []runtimeModel{}
@@ -565,7 +565,7 @@ func (c *controller) Action(req actionRequest) (any, error) {
 			Name:         name,
 			Target:       target,
 			CountdownSec: countdown,
-			Models:       readMetaModels(c.rkbDir),
+			Models:       c.availableModels(),
 			BootModel:    c.cfg.BootModel,
 		}, nil
 
@@ -591,9 +591,14 @@ func (c *controller) Action(req actionRequest) (any, error) {
 		model := ""
 		if strings.TrimSpace(req.Model) != "" {
 			model = normalizeModelID(req.Model)
-			if model == "" || !hasModel(readMetaModels(c.rkbDir), model) {
+			if model == "" || !hasModel(c.availableModels(), model) {
 				return nil, badReq("model %q is not offered by the installed runtime", strings.TrimSpace(req.Model))
 			}
+		} else if c.cfg.BootModel != "" && hasModel(c.availableModels(), c.cfg.BootModel) {
+			/* A plain start (e.g. the EngineX Web Console "Switch OS" row,
+			 * which cannot list models) honours the model chosen in the Mod
+			 * Hub / Control Center. */
+			model = c.cfg.BootModel
 		}
 		c.mu.Lock()
 		if c.autoTimer != nil {
