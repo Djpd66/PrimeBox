@@ -591,6 +591,8 @@ CEOF
       libtoolize --copy --force >/dev/null 2>&1 || true
       if [ ! -s ltmain.sh ]; then
         log "libtoolize produced no usable ltmain.sh; using bundled copy"
+        # cp -f cannot write through a dangling symlink; remove it first.
+        rm -f ltmain.sh
         cp -f "$REPO_ROOT/tools/build-directfb/ltmain.sh" ltmain.sh
       fi
       [ -s ltmain.sh ] || { err "cannot provide ltmain.sh"; exit 1; }
