@@ -30,7 +30,7 @@ static void h(int sig, siginfo_t *si, void *uc) {
     }
     b[i++]='\n';
     int fd = open("/tmp/crash.log", O_WRONLY|O_CREAT|O_APPEND, 0644);
-    if (fd >= 0) { (void)write(fd, b, i); close(fd); }
+    if (fd >= 0) { ssize_t written = write(fd, b, i); (void)written; close(fd); }
     _exit(1);
 }
 __attribute__((constructor)) static void init(void) {
