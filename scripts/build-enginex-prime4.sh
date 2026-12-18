@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # =============================================================================
 # build-enginex-prime4.sh — Single-command builder for Denon Prime 4 (JC11)
-# compatible with EngineX OS test-482-prime4 & Dual OS Switch Mod (1.0.0)
+# compatible with EngineX OS test-482-prime4 & Dual Boot Switch Mod (1.1.0)
 #
 # Target EngineX release & assets:
 #   - PRIME4-5.4.0.3-EngineX-OS-Denon-PRIME-4-JC11-Update.img
-#   - dual-os-switch-1.0.0.tar.gz (Control Center + Web Console :8080 switcher)
+#   - dual-os-switch-1.1.0.tar.gz (Control Center + Web Console :8080 switcher;
+#     choose EngineX OS / XDJ-RX3 / XDJ-XZ)
 #
 # Workflow:
 #   1) One-time root setup on Ubuntu (installs ONLY missing tools, prepares
@@ -20,7 +21,8 @@
 # Options:
 #   --install-deps       Install only missing Ubuntu dependencies (needs root)
 #   --fetch-enginex      Download & SHA256-verify EngineX test-482-prime4 assets
-#   --fetch-mod-only     Download & verify only dual-os-switch-1.0.0.tar.gz
+#   --fetch-mod-only     Stage only dual-os-switch-1.1.0.tar.gz (local build
+#                        from ./scripts/build-dual-os-switch.sh is preferred)
 #   --check              Verify Ubuntu deps only
 #   --no-install         Do not run apt-get even if root
 #   --rx3=PATH           Path to extracted XDJ-RX3 rootfs
@@ -43,8 +45,11 @@ ENGINEX_CACHE="$CACHE_DIR/enginex-test-482"
 REL_BASE="https://github.com/Cd1s/EngineX-OS/releases/download/test-482-prime4"
 IMG_NAME="PRIME4-5.4.0.3-EngineX-OS-Denon-PRIME-4-JC11-Update.img"
 IMG_SHA256="574cf7d7698029efcff628c736d04bb3704373457d7bf56ffeed22c864fe3202"
-MOD_NAME="dual-os-switch-1.0.0.tar.gz"
-MOD_SHA256="b57df81a412f2a74561868870ac2005e1ac21db930dbc136ed8f7bff40f1f70b"
+MOD_NAME="dual-os-switch-1.1.0.tar.gz"
+# Empty: 1.1.0 is built reproducibly in this repository by
+# ./scripts/build-dual-os-switch.sh. Set a SHA-256 here only when an official
+# EngineX release asset exists, so a remote download can be verified.
+MOD_SHA256=""
 
 MODE="build"
 FETCH_IMG=0
@@ -71,9 +76,9 @@ for arg in "$@"; do
   esac
 done
 
-log()  { printf '[primebox-enginex] %s\n' "$*"; }
-warn() { printf '[primebox-enginex][WARN] %s\n' "$*" >&2; }
-err()  { printf '[primebox-enginex][ERROR] %s\n' "$*" >&2; }
+log()  { printf '[dualboot-enginex] %s\n' "$*"; }
+warn() { printf '[dualboot-enginex][WARN] %s\n' "$*" >&2; }
+err()  { printf '[dualboot-enginex][ERROR] %s\n' "$*" >&2; }
 
 fetch_and_verify() {
   local filename="$1"
@@ -109,25 +114,45 @@ fetch_and_verify() {
 }
 
 if [ "$MODE" = "check" ]; then
-  exec "$SCRIPT_DIR/build-primebox.sh" --check
+  exec "$SCRIPT_DIR/build-dualboot-prime4.sh" --check
 fi
 
-if [ "$FETCH_MOD" -eq 1 ]; then
+stage_local_mod() {
+  local dest="$ENGINEX_CACHE/$MOD_NAME"
+  mkdir -p "$ENGINEX_CACHE"
+  if [ -f "$dest" ]; then
+    log "Cached Mod: $MOD_NAME ($(sha256sum "$dest" | awk '{print $1}'))"
+    return 0
+  fi
+  if [ -f "$REPO_ROOT/$MOD_NAME" ]; then
+    cp -f "$REPO_ROOT/$MOD_NAME" "$dest"
+    chmod 0644 "$dest"
+    log "Staged local build: $MOD_NAME ($(sha256sum "$dest" | awk '{print $1}'))"
+    return 0
+  fi
+  if [ -z "$MOD_SHA256" ]; then
+    err "Missing $MOD_NAME: run ./scripts/build-dual-os-switch.sh first (no pinned remote SHA for 1.1.0)"
+    exit 1
+  fi
   fetch_and_verify "$MOD_NAME" "$MOD_SHA256"
+}
+
+if [ "$FETCH_MOD" -eq 1 ]; then
+  stage_local_mod
 fi
 if [ "$FETCH_IMG" -eq 1 ]; then
   fetch_and_verify "$IMG_NAME" "$IMG_SHA256"
 fi
 
 if [ "$MODE" = "install-deps" ]; then
-  "$SCRIPT_DIR/build-primebox.sh" --install-deps --target=prime4 ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
+  "$SCRIPT_DIR/build-dualboot-prime4.sh" --install-deps --target=prime4 ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
   log "EngineX Dual OS Switch setup complete. Build offline/isolated with:"
   log "  ./scripts/build-enginex-prime4.sh"
   exit 0
 fi
 
-# 1. Run core PrimeBox build for Denon Prime 4 (JC11)
-"$SCRIPT_DIR/build-primebox.sh" --target=prime4 ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
+# 1. Run core DualBoot Engine Prime4 build for Denon Prime 4 (JC11)
+"$SCRIPT_DIR/build-dualboot-prime4.sh" --target=prime4 ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
 
 # 2. Assemble strict Dual OS Switch /data/enginex/rkb bundle
 OUT_DIR="$REPO_ROOT/deploy/prime4-enginex"
@@ -175,8 +200,11 @@ import json, os, sys
 p = sys.argv[1]
 assert os.path.getsize(p) <= 4096, "meta.json exceeds 4096 bytes"
 d = json.load(open(p))
-assert d.get("target") in ("primebox", "cdj3000", "xdj-az", "xdj-rx3", "rkb"), f"invalid target: {d}"
+assert d.get("target") in ("dualboot", "cdj3000", "xdj-az", "xdj-rx3", "rkb"), f"invalid target: {d}"
 assert isinstance(d.get("name"), str) and len(d["name"]) > 0, "missing name"
+models = d.get("models", [])
+assert isinstance(models, list), "models must be a list"
+assert all(isinstance(m, dict) and m.get("id") in ("rx3", "xz") for m in models), f"invalid models: {models}"
 print(f"  [OK] meta.json verified: target={d['target']} name={d['name']!r}")
 PY
 
