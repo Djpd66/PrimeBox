@@ -297,7 +297,7 @@ index 36c295e..7d90639 100644
 +
 +     if (out_w != land_w || out_h != land_h) {
 +          /* Clear letterbox bars once per buffer slot */
-+          int buf_idx = (fh > 0 && fpitch > 0) ? (int)((dst - dfb_fbdev->framebuffer_base) / (fh * fpitch)) : 0;
++          int buf_idx = (fh > 0 && fpitch > 0) ? (int)((dst - (unsigned char *)dfb_fbdev->framebuffer_base) / (fh * fpitch)) : 0;
 +          if (buf_idx >= 0 && buf_idx < 8 && !(cleared_mask & (1U << buf_idx))) {
 +               int ry;
 +               for (ry = 0; ry < fh; ry++)
@@ -570,7 +570,7 @@ index 36c295e..7d90639 100644
 +
 +          fbdev_rotate_primary( (unsigned char*)shared->rot_surface + lock->offset,
 +                                sw, sh, spitch,
-+                                dfb_fbdev->framebuffer_base + idx * fh * fpitch,
++                                (unsigned char *)dfb_fbdev->framebuffer_base + idx * fh * fpitch,
 +                                fw, fh, fpitch,
 +                                shared->rot_deg );
 +
