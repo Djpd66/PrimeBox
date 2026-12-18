@@ -582,16 +582,23 @@ CEOF
       export CFLAGS="-O2 -march=armv5t -mfloat-abi=soft -fno-stack-protector -U_TIME_BITS -U_FILE_OFFSET_BITS -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-implicit-int -Wno-deprecated-declarations -Wno-unused-result -Wno-format -Wno-format-truncation -Wno-stringop-overflow -Wno-discarded-qualifiers --sysroot=$SHIM_SYSROOT"
       export LDFLAGS="--sysroot=$SHIM_SYSROOT -Wl,-rpath-link,$SHIM_SYSROOT/lib:$SHIM_SYSROOT/usr/lib"
 
-      # DirectFB's autogen.sh calls the deprecated `libtoolize --automake`,
-      # which some libtool versions ignore, leaving configure without
-      # ltmain.sh ("required file './ltmain.sh' not found"). autoreconf -fi
-      # runs libtoolize --copy --force and installs every aux file reliably.
-      if ! command -v autoreconf >/dev/null 2>&1; then
-        err "autoreconf not found; install autoconf (autotools-dev)"
-        exit 1
+      # DirectFB's autogen.sh uses the deprecated `libtoolize --automake`
+      # and some libtool versions install no ltmain.sh at all, which makes
+      # automake fail with "required file './ltmain.sh' not found". Run the
+      # autotools steps here and fall back to the ltmain.sh shipped in this
+      # repository, so the build does not depend on the host's libtoolize.
+      aclocal -I m4
+      libtoolize --copy --force >/dev/null 2>&1 || true
+      if [ ! -s ltmain.sh ]; then
+        log "libtoolize produced no usable ltmain.sh; using bundled copy"
+        cp -f "$REPO_ROOT/tools/build-directfb/ltmain.sh" ltmain.sh
       fi
-      autoreconf -fi
-      [ -f ltmain.sh ] || { err "autoreconf did not produce ltmain.sh"; exit 1; }
+      [ -s ltmain.sh ] || { err "cannot provide ltmain.sh"; exit 1; }
+      autoconf
+      if autoheader --version >/dev/null 2>&1; then
+        autoheader
+      fi
+      automake -Wno-portability --add-missing --copy
 
       ./configure --enable-maintainer-mode \
         --host=arm-linux-gnueabi \
