@@ -86,6 +86,45 @@ log()  { printf '[dualboot] %s\n' "$*"; }
 warn() { printf '[dualboot][WARN] %s\n' "$*" >&2; }
 err()  { printf '[dualboot][ERROR] %s\n' "$*" >&2; }
 
+# -----------------------------------------------------------------------------
+# Pinned DirectFB source
+#
+# tools/build-directfb/directfb-full.diff is generated against this exact
+# commit. Without the pin, upstream branch movement makes the patch fail with
+# fuzz/rejects (it has happened). The cache is re-cloned when HEAD or the
+# working tree does not match.
+# -----------------------------------------------------------------------------
+DIRECTFB_REPO="https://github.com/deniskropp/DirectFB.git"
+DIRECTFB_BRANCH="directfb-1.4"
+DIRECTFB_COMMIT="363739298335a0f76dea2de1c9bc523293242baa"
+
+ensure_directfb_cache() {
+  local d="$CACHE_DIR/directfb-1.4.16"
+  if [ -d "$d/.git" ] \
+     && [ "$(git -C "$d" rev-parse HEAD 2>/dev/null)" = "$DIRECTFB_COMMIT" ] \
+     && [ -z "$(git -C "$d" status --porcelain 2>/dev/null)" ]; then
+    return 0
+  fi
+  command -v git >/dev/null 2>&1 || return 1
+  rm -rf "$d"
+  mkdir -p "$CACHE_DIR"
+  log "Cloning DirectFB branch $DIRECTFB_BRANCH (pinned $DIRECTFB_COMMIT) into $d ..."
+  if ! git clone --depth 1 --branch "$DIRECTFB_BRANCH" "$DIRECTFB_REPO" "$d" 2>/dev/null; then
+    rm -rf "$d"
+    return 1
+  fi
+  if [ "$(git -C "$d" rev-parse HEAD 2>/dev/null)" != "$DIRECTFB_COMMIT" ]; then
+    if ! git -C "$d" fetch --depth 1 origin "$DIRECTFB_COMMIT" 2>/dev/null \
+       || ! git -C "$d" checkout -q FETCH_HEAD; then
+      warn "DirectFB commit $DIRECTFB_COMMIT is not available from $DIRECTFB_REPO"
+      rm -rf "$d"
+      return 1
+    fi
+  fi
+  chmod -R a+rX "$d" 2>/dev/null || true
+  return 0
+}
+
 # Ensure common user toolchains (e.g. ~/.cargo/bin) are visible
 export PATH="$HOME/.cargo/bin:/usr/local/cargo/bin:$PATH"
 
@@ -194,17 +233,12 @@ prepare_offline_cache() {
     fi
   fi
 
-  # 2) Cache DirectFB 1.4 source tree into .cache/directfb-1.4.16 for offline DirectFB builds
-  if [ "$SKIP_DIRECTFB" -eq 0 ] && [ ! -d "$CACHE_DIR/directfb-1.4.16" ]; then
-    if command -v git >/dev/null 2>&1; then
-      log "Cloning DirectFB branch directfb-1.4 into .cache/directfb-1.4.16 ..."
-      if git clone --depth 1 --branch directfb-1.4 https://github.com/deniskropp/DirectFB.git "$CACHE_DIR/directfb-1.4.16" 2>/dev/null; then
-        chmod -R a+rX "$CACHE_DIR/directfb-1.4.16" 2>/dev/null || true
-        log "DirectFB 1.4 cached cleanly."
-      else
-        warn "Could not clone DirectFB branch directfb-1.4 (offline?); skipping cache."
-        rm -rf "$CACHE_DIR/directfb-1.4.16"
-      fi
+  # 2) Cache DirectFB 1.4 source tree at the pinned commit for offline builds
+  if [ "$SKIP_DIRECTFB" -eq 0 ]; then
+    if ensure_directfb_cache; then
+      log "DirectFB 1.4 cached cleanly."
+    else
+      warn "Could not cache DirectFB branch $DIRECTFB_BRANCH (offline?); skipping cache."
     fi
   fi
 
@@ -490,13 +524,11 @@ fi
 # -----------------------------------------------------------------------------
 DFB_SO_OUT="$CACHE_DIR/libdirectfb_fbdev-rot16.so"
 if [ "$SKIP_DIRECTFB" -eq 0 ] && [ -n "$SHIM_SYSROOT" ]; then
-  if [ -z "$DIRECTFB_SRC" ] && [ ! -f "$CACHE_DIR/directfb-1.4.16/autogen.sh" ] && command -v git >/dev/null 2>&1; then
-    log "Cloning DirectFB branch directfb-1.4 into .cache/directfb-1.4.16 ..."
-    rm -rf "$CACHE_DIR/directfb-1.4.16"
-    git clone --depth 1 --branch directfb-1.4 https://github.com/deniskropp/DirectFB.git "$CACHE_DIR/directfb-1.4.16" || true
-  fi
-  if [ -z "$DIRECTFB_SRC" ] && [ -f "$CACHE_DIR/directfb-1.4.16/autogen.sh" ]; then
-    DIRECTFB_SRC="$CACHE_DIR/directfb-1.4.16"
+  if [ -z "$DIRECTFB_SRC" ]; then
+    ensure_directfb_cache || true
+    if [ -f "$CACHE_DIR/directfb-1.4.16/autogen.sh" ]; then
+      DIRECTFB_SRC="$CACHE_DIR/directfb-1.4.16"
+    fi
   fi
   if [ -n "$DIRECTFB_SRC" ] && [ -d "$DIRECTFB_SRC" ]; then
     ensure_fluxcomp
@@ -506,7 +538,7 @@ if [ "$SKIP_DIRECTFB" -eq 0 ] && [ -n "$SHIM_SYSROOT" ]; then
     cp -a "$DIRECTFB_SRC" "$DFB_WORK"
     (
       cd "$DFB_WORK"
-      patch -p1 < "$REPO_ROOT/tools/build-directfb/directfb-full.diff"
+      patch -p1 --fuzz=0 < "$REPO_ROOT/tools/build-directfb/directfb-full.diff"
 
       # Provide glibc 2.13 compat_shim.c expected by systems/fbdev/Makefile.am
       if [ ! -f systems/fbdev/compat_shim.c ]; then

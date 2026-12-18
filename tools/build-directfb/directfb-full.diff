@@ -38,7 +38,7 @@ index 57e6382..75efda3 100644
            D_DLERROR( "Direct/Modules: Unable to dlopen `%s'!\n", buf );
  
 diff --git a/src/core/core.c b/src/core/core.c
-index 88b5b63..e333767 100644
+index 88b5b63..740cd75 100644
 --- a/src/core/core.c
 +++ b/src/core/core.c
 @@ -275,6 +275,7 @@ dfb_core_create( CoreDFB **ret_core )
@@ -212,7 +212,7 @@ index cf4ff8f..3a5cf4f 100644
  	fbdev.c			\
  	fbdev_surface_pool.c	\
 diff --git a/systems/fbdev/fbdev.c b/systems/fbdev/fbdev.c
-index 36c295e..748b22e 100644
+index 36c295e..7d90639 100644
 --- a/systems/fbdev/fbdev.c
 +++ b/systems/fbdev/fbdev.c
 @@ -33,6 +33,7 @@
@@ -403,7 +403,7 @@ index 36c295e..748b22e 100644
       page_size = direct_pagesize();
  
 @@ -515,10 +681,93 @@ system_initialize( CoreDFB *core, void **data )
-                      "Could not disable console acceleration!\n" );
+                     "Could not disable console acceleration!\n" );
            goto error;
       }
 +     { FILE*f=fopen("/tmp/dfbdig.log","a"); if(f){fprintf(f,"PROBE: fb opened, accel-disable PUT ok, fix.smem_len=%u yv=%u bpp=%u\n", shared->fix.smem_len, shared->current_var.yres_virtual, shared->current_var.bits_per_pixel); fclose(f);} }
@@ -783,7 +783,7 @@ index 36c295e..748b22e 100644
  
       return FCHR_RETURN;
 diff --git a/systems/fbdev/fbdev.h b/systems/fbdev/fbdev.h
-index d2f5be2..e4f0e2e 100644
+index d2f5be2..7c9650e 100644
 --- a/systems/fbdev/fbdev.h
 +++ b/systems/fbdev/fbdev.h
 @@ -98,6 +98,31 @@ typedef struct {
@@ -819,7 +819,7 @@ index d2f5be2..e4f0e2e 100644
  
  typedef struct {
 diff --git a/systems/fbdev/fbdev_surface_pool.c b/systems/fbdev/fbdev_surface_pool.c
-index 65ef3d7..5c9dd81 100644
+index 65ef3d7..ad839fd 100644
 --- a/systems/fbdev/fbdev_surface_pool.c
 +++ b/systems/fbdev/fbdev_surface_pool.c
 @@ -362,8 +362,20 @@ fbdevLock( CoreSurfacePool       *pool,
@@ -845,12 +845,7 @@ index 65ef3d7..5c9dd81 100644
  #if D_DEBUG_ENABLED
            allocation->offset = lock->offset;
  #endif
-@@ -373,11 +385,18 @@ fbdevLock( CoreSurfacePool       *pool,
- 
-           lock->pitch  = alloc->chunk->pitch;
-           lock->offset = alloc->chunk->offset;
-      }
- 
+@@ -378,6 +390,13 @@ fbdevLock( CoreSurfacePool       *pool,
       lock->addr = dfb_fbdev->framebuffer_base + lock->offset;
       lock->phys = dfb_fbdev->shared->fix.smem_start + lock->offset;
  
