@@ -644,20 +644,19 @@ if [ "$SKIP_BUILD" -eq 0 ] && { [ -n "$XZ_ROOTFS_READY" ] || [ -n "$RX3_ROOTFS_R
 
     echo
     echo "========================================================================="
-    echo "DONE! Files ready to download and copy to Denon Prime 4:"
-    echo "  - EngineX Dual OS bundle: $REPO_ROOT/deploy/prime4-enginex/prime4-enginex-rkb.tar.gz -> /data/enginex/rkb"
-    [ -n "$XZ_ROOTFS_READY" ]  && echo "  - XDJ-XZ rootfs:          $REPO_ROOT/deploy/prime4-enginex/xz-run.tar.gz            -> /data/xz-run"
-    [ -n "$RX3_ROOTFS_READY" ] && echo "  - XDJ-RX3 rootfs:         $REPO_ROOT/deploy/prime4-enginex/rbx3-run.tar.gz          -> /data/rbx3-run"
+    echo "DONE! Copy these files to /data on the Prime 4 with WinSCP (binary mode)."
+    echo "Do NOT extract them on Windows: the rootfs tarballs contain symlinks."
     echo
-    echo "Quick deploy to Prime 4:"
-    echo "  scp deploy/prime4-enginex/*.tar.gz root@<IP_PRIME4>:/data/"
-    echo "  ssh root@<IP_PRIME4> 'mkdir -p /data/enginex/rkb && \\"
-    echo "    ([ ! -f /data/xz-run.tar.gz ]   || { mkdir -p /data/xz-run   && tar -xzpf /data/xz-run.tar.gz   -C /data/xz-run; }) && \\"
-    echo "    ([ ! -f /data/rbx3-run.tar.gz ] || { mkdir -p /data/rbx3-run && tar -xzpf /data/rbx3-run.tar.gz -C /data/rbx3-run; }) && \\"
-    echo "    tar -xzpf /data/prime4-enginex-rkb.tar.gz -C /data/enginex/rkb && \\"
-    echo "    chown -R 0:0 /data/enginex/rkb /data/xz-run /data/rbx3-run 2>/dev/null; \\"
-    echo "    rm -f /data/xz-run.tar.gz /data/rbx3-run.tar.gz /data/prime4-enginex-rkb.tar.gz && \\"
-    echo "    enginex-rkb-switch validate'"
+    echo "  deploy/prime4-enginex/prime4-enginex-rkb.tar.gz"
+    [ -n "$XZ_ROOTFS_READY" ]  && echo "  deploy/prime4-enginex/xz-run.tar.gz"
+    [ -n "$RX3_ROOTFS_READY" ] && echo "  deploy/prime4-enginex/rbx3-run.tar.gz"
+    echo "  deploy/prime4-enginex/install-bundle-on-deck.sh"
+    echo
+    echo "Then run ON the deck (enable SSH in the EngineX Web Console if needed):"
+    echo "  ssh root@<IP_PRIME4> 'sh /data/install-bundle-on-deck.sh'"
+    echo
+    echo "The installer extracts both chroots (symlinks, 0:0), the rkb bundle,"
+    echo "fixes launch.sh/stop.sh permissions and validates the contract."
     echo "========================================================================="
 else
     echo

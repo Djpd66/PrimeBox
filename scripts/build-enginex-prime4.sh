@@ -169,6 +169,7 @@ install -m 0755 "$SRC_TMPL/stop.sh" "$RKB_OUT/stop.sh"
 install -m 0644 "$SRC_TMPL/meta.json" "$RKB_OUT/meta.json"
 install -m 0644 "$SRC_TMPL/profile" "$RKB_OUT/profile"
 install -m 0755 "$SRC_TMPL/install-on-deck.sh" "$OUT_DIR/install-on-deck.sh"
+install -m 0755 "$SRC_TMPL/install-bundle-on-deck.sh" "$OUT_DIR/install-bundle-on-deck.sh"
 
 # Copy runtime assets built for Prime 4 (supports both XDJ-XZ & XDJ-RX3)
 for f in fix-dev.sh usb-watch.sh seqinject2 udplog knobshim2.so audioshim.so fbshim-tsc.so crashcatch.so rbp-audio rbp-audio-rx3 rbp-audio-xz libdirectfb_fbdev-rot16.so; do
