@@ -43,6 +43,9 @@ func newTestEnv(t *testing.T, meta string) *testEnv {
 			t.Fatalf("write meta.json: %v", err)
 		}
 	}
+	// Isolate model auto-detection from any real /data chroots on the host.
+	t.Setenv("DUALBOOT_RX3_RUN", filepath.Join(root, "no-rx3"))
+	t.Setenv("DUALBOOT_XZ_RUN", filepath.Join(root, "no-xz"))
 	e := &testEnv{root: root}
 	e.c = &controller{
 		stateDir:  state,
@@ -397,5 +400,66 @@ func TestWriteModelMarkerRejectsUnknown(t *testing.T) {
 	e := newTestEnv(t, twoModelsMeta)
 	if err := e.c.writeModelMarker("denon"); !errors.Is(err, errBadRequest) {
 		t.Fatalf("err = %v, want errBadRequest", err)
+	}
+}
+
+func TestAvailableModelsDetectInstalledChroots(t *testing.T) {
+	e := newTestEnv(t, `{"target":"dualboot","name":"DualBoot Engine Prime4"}`)
+	rx3 := filepath.Join(e.root, "detect-rx3")
+	xz := filepath.Join(e.root, "detect-xz")
+	for _, d := range []string{rx3, xz} {
+		if err := os.MkdirAll(filepath.Join(d, "lib"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "lib", "ld-linux.so.3"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("DUALBOOT_RX3_RUN", rx3)
+	t.Setenv("DUALBOOT_XZ_RUN", xz)
+
+	got := e.c.availableModels()
+	if len(got) != 2 || got[0].ID != "rx3" || got[1].ID != "xz" {
+		t.Fatalf("detected models = %v", got)
+	}
+	st := e.c.Status()
+	if len(st.Models) != 2 {
+		t.Fatalf("status models = %v", st.Models)
+	}
+}
+
+func TestAvailableModelsMetaWinsOverDetection(t *testing.T) {
+	e := newTestEnv(t, `{"target":"dualboot","name":"X","models":[{"id":"xz","name":"Only XZ"}]}`)
+	rx3 := filepath.Join(e.root, "detect-rx3")
+	if err := os.MkdirAll(filepath.Join(rx3, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rx3, "lib", "ld-linux.so.3"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DUALBOOT_RX3_RUN", rx3)
+	t.Setenv("DUALBOOT_XZ_RUN", filepath.Join(e.root, "no-xz"))
+
+	got := e.c.availableModels()
+	if len(got) != 1 || got[0].ID != "xz" || got[0].Name != "Only XZ" {
+		t.Fatalf("models = %v", got)
+	}
+}
+
+func TestStartWithoutModelUsesRememberedBootModel(t *testing.T) {
+	e := newTestEnv(t, twoModelsMeta)
+	e.c.cfg.BootModel = "xz"
+	if err := e.c.writeModelMarker("rx3"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.c.Action(actionRequest{Action: "start"}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(e.c.runDir, "rkb-model"))
+	if err != nil {
+		t.Fatalf("marker: %v", err)
+	}
+	if string(raw) != "xz\n" {
+		t.Fatalf("marker = %q, want remembered boot model xz", raw)
 	}
 }

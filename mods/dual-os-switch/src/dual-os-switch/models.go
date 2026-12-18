@@ -135,3 +135,38 @@ func (c *controller) readModelMarker() string {
 	raw, _ := io.ReadAll(io.LimitReader(f, 16))
 	return normalizeModelID(string(raw))
 }
+
+// detectRuntimeModels reports the player models whose soft-float chroot is
+// actually installed on this deck. It is used when meta.json does not list
+// "models", so a runtime installed before 1.1.0 still gets a real model menu
+// instead of a single "Alternate OS" entry. Paths can be overridden with
+// DUALBOOT_RX3_RUN / DUALBOOT_XZ_RUN.
+func detectRuntimeModels() []runtimeModel {
+	candidates := []struct {
+		id   string
+		name string
+		env  string
+		def  string
+	}{
+		{"rx3", "XDJ-RX3", "DUALBOOT_RX3_RUN", "/data/rbx3-run"},
+		{"xz", "XDJ-XZ", "DUALBOOT_XZ_RUN", "/data/xz-run"},
+	}
+	var out []runtimeModel
+	for _, cand := range candidates {
+		dir := envOr(cand.env, cand.def)
+		fi, err := os.Stat(filepath.Join(dir, "lib", "ld-linux.so.3"))
+		if err == nil && fi.Mode().IsRegular() {
+			out = append(out, runtimeModel{ID: cand.id, Name: cand.name})
+		}
+	}
+	return out
+}
+
+// availableModels prefers the list advertised in meta.json (which may carry
+// custom names) and falls back to what is actually installed on the deck.
+func (c *controller) availableModels() []runtimeModel {
+	if models := readMetaModels(c.rkbDir); len(models) > 0 {
+		return models
+	}
+	return detectRuntimeModels()
+}
