@@ -50,7 +50,8 @@ static void alog(const char *fmt, ...)
     va_end(ap);
     int fd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd >= 0) {
-        (void)write(fd, buf, strlen(buf));
+        ssize_t written = write(fd, buf, strlen(buf));
+        (void)written;
         close(fd);
     }
 }
@@ -191,7 +192,7 @@ static void discover_alsa_device(void)
     char line[256];
     int best_card = -1;
     int best_score = -1;
-    char best_desc[128] = "";
+    char best_desc[256] = "";
 
     while (fgets(line, sizeof(line), fp)) {
         char *p = line;

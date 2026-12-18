@@ -479,13 +479,13 @@ fi
 # 4. Compile ARM32 soft-float static tools & shims
 # -----------------------------------------------------------------------------
 log "Building static ARM32 test/debug helpers (seqinject2, udplog)..."
-make -C "$REPO_ROOT/scripts/shims" seqinject2 udplog
+make -s -C "$REPO_ROOT/scripts/shims" seqinject2 udplog
 
 SHIMS_BUILT=0
 if [ -n "$SHIM_SYSROOT" ]; then
   log "Building ARM32 soft-float LD_PRELOAD shims against sysroot: $SHIM_SYSROOT"
-  make -C "$REPO_ROOT/scripts/shims" clean
-  make -C "$REPO_ROOT/scripts/shims" all check RX3="$SHIM_SYSROOT"
+  make -s -C "$REPO_ROOT/scripts/shims" clean
+  make -s -C "$REPO_ROOT/scripts/shims" all check RX3="$SHIM_SYSROOT"
 
   # Fail if any GLIBC > 2.7 sneaks in
   for f in knobshim2.so audioshim.so fbshim-tsc.so gpioshim.so tscshim.so crashcatch.so; do
@@ -532,18 +532,22 @@ if [ "$SKIP_DIRECTFB" -eq 0 ] && [ -n "$SHIM_SYSROOT" ]; then
   fi
   if [ -n "$DIRECTFB_SRC" ] && [ -d "$DIRECTFB_SRC" ]; then
     ensure_fluxcomp
-    log "Building patched DirectFB 1.4.16 fbdev module from $DIRECTFB_SRC..."
+    DFB_LOG="$CACHE_DIR/directfb-build.log"
+    log "Building patched DirectFB 1.4.16 fbdev module from $DIRECTFB_SRC (log: $DFB_LOG)..."
     DFB_WORK="$CACHE_DIR/directfb-build"
     rm -rf "$DFB_WORK"
     cp -a "$DIRECTFB_SRC" "$DFB_WORK"
-    (
+    if ! (
+      set -e
       cd "$DFB_WORK"
       patch -p1 --fuzz=0 < "$REPO_ROOT/tools/build-directfb/directfb-full.diff"
 
       # Provide glibc 2.13 compat_shim.c expected by systems/fbdev/Makefile.am
       if [ ! -f systems/fbdev/compat_shim.c ]; then
         cat > systems/fbdev/compat_shim.c <<'CEOF'
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #define fstat __glibc_redirect_fstat
 #include <sys/stat.h>
 #undef fstat
@@ -570,7 +574,7 @@ CEOF
 
       export PATH="$CACHE_DIR/bin:$PATH"
       export CC=arm-linux-gnueabi-gcc
-      export CFLAGS="-O2 -march=armv5t -mfloat-abi=soft -fno-stack-protector -U_TIME_BITS -U_FILE_OFFSET_BITS -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-implicit-int --sysroot=$SHIM_SYSROOT"
+      export CFLAGS="-O2 -march=armv5t -mfloat-abi=soft -fno-stack-protector -U_TIME_BITS -U_FILE_OFFSET_BITS -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-implicit-int -Wno-deprecated-declarations -Wno-unused-result -Wno-format -Wno-format-truncation -Wno-stringop-overflow -Wno-discarded-qualifiers --sysroot=$SHIM_SYSROOT"
       export LDFLAGS="--sysroot=$SHIM_SYSROOT -Wl,-rpath-link,$SHIM_SYSROOT/lib:$SHIM_SYSROOT/usr/lib"
       ./autogen.sh \
         --host=arm-linux-gnueabi \
@@ -580,11 +584,11 @@ CEOF
         --disable-freetype --disable-png --disable-jpeg --disable-gif \
         --disable-armasm \
         --with-gfxdrivers=none --with-inputdrivers=none \
-        --disable-osx --disable-devmem >/dev/null
-      make -j"$(nproc)" -C include >/dev/null
-      make -j"$(nproc)" -C lib/direct >/dev/null
-      make -j"$(nproc)" -C lib/fusion >/dev/null
-      make -j"$(nproc)" -C src >/dev/null
+        --disable-osx --disable-devmem
+      make -j"$(nproc)" -C include
+      make -j"$(nproc)" -C lib/direct
+      make -j"$(nproc)" -C lib/fusion
+      make -j"$(nproc)" -C src
       make -j"$(nproc)" -C systems/fbdev libdirectfb_fbdev.la
       if [ -e "$SHIM_SYSROOT/usr/lib/libdirectfb-1.4.so.0" ]; then
         for s in libdirect-1.4.so.6 libfusion-1.4.so.6 libdirectfb-1.4.so.6; do
@@ -592,7 +596,11 @@ CEOF
         done
       fi
       cp systems/fbdev/.libs/libdirectfb_fbdev.so "$DFB_SO_OUT"
-    )
+    ) >"$DFB_LOG" 2>&1; then
+      err "DirectFB build failed (log: $DFB_LOG). Last 40 lines:"
+      tail -n 40 "$DFB_LOG" >&2
+      exit 1
+    fi
     BAD_DFB_GLIBC=$(arm-linux-gnueabi-objdump -T "$DFB_SO_OUT" 2>/dev/null \
       | grep -oE 'GLIBC_[0-9]+\.[0-9]+' \
       | awk -F_ '$2+0 > 2.7 {print}' || true)

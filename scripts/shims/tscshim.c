@@ -118,8 +118,10 @@ static void push_touch(int flag, int x, int y)
      buf[3] = (unsigned char)((x >> 8) & 0xff);
      buf[4] = (unsigned char)(y & 0xff);
      buf[5] = (unsigned char)((y >> 8) & 0xff);
-     if (out_pipe[1] >= 0)
-          (void)write(out_pipe[1], buf, 6);
+     if (out_pipe[1] >= 0) {
+          ssize_t written = write(out_pipe[1], buf, 6);
+          (void)written;
+     }
 }
 
 /* ---- evdev reader thread ---- */
