@@ -34,25 +34,34 @@ multi-channel audio from the master and headphone outputs.
 
 ---
 
-## Quick start (Ubuntu)
+## Quick start (Ubuntu / VPS)
 
 ```bash
-# 1. One-time root setup (installs only missing packages, caches offline deps)
-sudo ./scripts/build-dualboot-prime4.sh --install-deps
-
-# 2. Build (extracts/patches firmware, builds shims and DirectFB)
-./scripts/build-dualboot-prime4.sh --target=prime4    # or --target=primego
-
-# 3. Package for EngineX OS / Dual Boot Switch (rkb bundle + rootfs)
-./scripts/build-enginex-prime4.sh
-
-# 4. Copy the payload to the deck and launch
-scp deploy/prime4/* root@YOUR_DECK:/data/
-ssh root@YOUR_DECK 'sh /data/start-rb.sh'
+# 1. One command: download firmware + keys, build shims/DirectFB/rbp,
+#    package the EngineX bundle and assemble DOWGRANIA/ (folders for WinSCP)
+sudo ./install.sh extracted/ --target=all
 ```
 
-For the EngineX install path use `deploy/prime4-enginex/install-on-deck.sh`,
-then pick the model in **Control Center → Dual Boot** (or the Web Console / Mod Hub).
+`DOWGRANIA/` contains everything for the deck and `DOWGRANIA/PRZECZYTAJ.txt`
+explains it in Polish:
+
+| Copy with WinSCP | To |
+|---|---|
+| `DOWGRANIA/data/rbx3-run` | `/data/rbx3-run` |
+| `DOWGRANIA/data/xz-run` | `/data/xz-run` |
+| `DOWGRANIA/data/enginex/rkb` | `/data/enginex/rkb` |
+| `DOWGRANIA/fix-on-deck.sh` | `/data/fix-on-deck.sh` |
+| `DOWGRANIA/dual-os-switch-1.1.0.tar.gz` | EngineX Web Console → Mods |
+
+Then run on the deck over SSH (repairs symlinks/modes Windows drops):
+
+```bash
+ssh root@YOUR_DECK 'sh /data/fix-on-deck.sh'
+```
+
+Pick the model in **Control Center → Dual Boot** (or the Mod Hub panel):
+**EngineX OS / XDJ-RX3 / XDJ-XZ**. The `:8080` "Dual OS Switch" row belongs to
+EngineX core and does not list models.
 
 ---
 
@@ -77,7 +86,9 @@ offers **EngineX OS**, **XDJ-RX3** and **XDJ-XZ**:
 ```
 DualBoot Engine Prime4/
 ├── README.md                 this file
+├── install.sh                one-command firmware/build/DOWGRANIA pipeline
 ├── index.html                full guide (architecture, firmware, shims, install)
+├── DOWGRANIA/                generated: folders + fix-on-deck.sh for the deck
 ├── deploy/                   Prime 4 / EngineX payloads and installers
 ├── mods/dual-os-switch/      mod sources (Go helper + QML)
 ├── keys/                     place aes256.key here (gitignored)

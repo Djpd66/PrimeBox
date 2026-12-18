@@ -177,7 +177,7 @@ enginex-rkb-switch start ──► enginex-rkb.service ──► /data/enginex/r
 
     <h3>1. Pobranie i odszyfrowanie</h3>
     <pre><span class="c"># wszystko: firmware XDJ-RX3 v1.20 + XDJ-XZ v1.26, klucz AES, rootfs, patched rbp, shimy</span>
-./tools/get-firmware.sh extracted/</pre>
+sudo ./install.sh extracted/ --target=all</pre>
     <p>
       <code>rx3dec</code> (Rust) odszyfrowuje obraz AES-256-CBC/cryptoloop, następnie rozpakowywany jest
       <code>rootfs.cramfs</code> (czysty Python, bez <code>mount -o loop</code>) oraz <code>gui.tar.gz</code> i <code>pdj.tar.gz</code>.
@@ -338,8 +338,11 @@ PY</pre>
     <h2>Docs — build, instalacja, obsługa</h2>
     <p class="lead">Wszystkie polecenia potrzebne do zbudowania runtime i wgrania go na konsolę.</p>
 
-    <h3>Build (Ubuntu)</h3>
-    <pre><span class="c"># 1. jednorazowo: tylko brakujące zależności + cache Rust/DirectFB</span>
+    <h3>Build (Ubuntu / VPS)</h3>
+    <pre><span class="c"># jedno polecenie: firmware + klucze + build + DOWGRANIA/</span>
+sudo ./install.sh extracted/ --target=all
+
+<span class="c"># 1. jednorazowo: tylko brakujące zależności + cache Rust/DirectFB</span>
 sudo ./scripts/build-dualboot-prime4.sh --install-deps
 
 <span class="c"># 2. build (Prime 4 lub Prime GO)</span>
@@ -353,30 +356,32 @@ sudo ./scripts/build-dualboot-prime4.sh --install-deps
 ./scripts/build-dual-os-switch.sh</pre>
 
     <h3>Wgranie na konsolę (Windows / WinSCP)</h3>
-    <pre><span class="c"># 1. skopiuj przez WinSCP w trybie BINARY do /data (NIE rozpakowuj na Windows —
-#    rootfs zawiera symlinki):</span>
-prime4-enginex-rkb.tar.gz
-rbx3-run.tar.gz
-xz-run.tar.gz
-install-bundle-on-deck.sh
+    <pre><span class="c"># Po ./install.sh folder DOWGRANIA/ zawiera gotowe foldery (bez rozpakowywania
+# na Windows — WinSCP gubi symlinki, naprawi je skrypt):</span>
+DOWGRANIA/data/rbx3-run        <span class="c">-> /data/rbx3-run</span>
+DOWGRANIA/data/xz-run          <span class="c">-> /data/xz-run</span>
+DOWGRANIA/data/enginex/rkb     <span class="c">-> /data/enginex/rkb</span>
+DOWGRANIA/fix-on-deck.sh       <span class="c">-> /data/fix-on-deck.sh</span>
+DOWGRANIA/dual-os-switch-1.1.0.tar.gz  <span class="c">-> Mods w Web Console</span>
 
-<span class="c"># 2. jedno polecenie na konsoli (SSH): rozpakowanie + uprawnienia + walidacja</span>
-ssh root@&lt;IP_KONSOLI&gt; 'sh /data/install-bundle-on-deck.sh'</pre>
+<span class="c"># WinSCP: tryb BINARY, foldery kopiuj w całości. Potem na konsoli:</span>
+ssh root@&lt;IP_KONSOLI&gt; 'sh /data/fix-on-deck.sh'</pre>
 
     <table>
-      <thead><tr><th>Folder na konsoli</th><th>Źródło</th><th>Wymagania</th></tr></thead>
+      <thead><tr><th>Folder na konsoli</th><th>Źródło (DOWGRANIA)</th><th>Wymagania</th></tr></thead>
       <tbody>
-        <tr><td><code>/data/enginex/rkb/</code></td><td><code>prime4-enginex-rkb.tar.gz</code></td><td><code>0:0</code>, bez symlinków, <code>launch.sh</code>/<code>stop.sh</code> 0755, <code>meta.json</code>/<code>profile</code> 0644</td></tr>
-        <tr><td><code>/data/rbx3-run/</code></td><td><code>rbx3-run.tar.gz</code></td><td>model XDJ-RX3</td></tr>
-        <tr><td><code>/data/xz-run/</code></td><td><code>xz-run.tar.gz</code></td><td>model XDJ-XZ (opcjonalny)</td></tr>
+        <tr><td><code>/data/enginex/rkb/</code></td><td><code>data/enginex/rkb</code></td><td><code>0:0</code>, bez symlinków, <code>launch.sh</code>/<code>stop.sh</code> 0755, <code>meta.json</code>/<code>profile</code> 0644</td></tr>
+        <tr><td><code>/data/rbx3-run/</code></td><td><code>data/rbx3-run</code></td><td>model XDJ-RX3; symlinki odtwarza skrypt</td></tr>
+        <tr><td><code>/data/xz-run/</code></td><td><code>data/xz-run</code></td><td>model XDJ-XZ (opcjonalny)</td></tr>
       </tbody>
     </table>
+    <div class="note"><code>fix-on-deck.sh</code> odtwarza symlinki z wbudowanej listy, ustawia <code>0:0</code>/chmody, sprawdza chrooty i uruchamia <code>enginex-rkb-switch validate</code>.</div>
 
     <h3>Dual Boot Switch 1.1.0</h3>
     <ol>
       <li><strong>Control Center → Dual Boot</strong>: menu <em>EngineX / XDJ-RX3 / XDJ-XZ</em>, potwierdzenie, start.</li>
       <li><strong>Mod Hub panel</strong>: status, wybór runtime, tryb bootowania (<em>EngineX</em>, <em>Ask at boot 10s</em>, <em>Boot alternate</em>) i model bootowania.</li>
-      <li><strong>Web Console</strong> <code>:8080</code> → System: ten sam wybór oraz <strong>Return to Engine OS</strong> przez sieć.</li>
+      <li><strong>Web Console</strong> <code>:8080</code> → System: <strong>Return to Engine OS</strong> przez sieć; „Switch OS” uruchomi zapamiętany model (wiersz należy do rdzenia EngineX i nie listuje modeli).</li>
       <li><strong>Boot prompt</strong>: przy <em>Ask at boot</em> — EngineX OS lub wybrany model; brak reakcji = bezpieczny powrót do EngineX.</li>
     </ol>
     <pre><span class="c"># kontrakt meta.json (advertises models to the helper)</span>
