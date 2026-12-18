@@ -101,9 +101,13 @@ DIRECTFB_COMMIT="363739298335a0f76dea2de1c9bc523293242baa"
 ensure_directfb_cache() {
   local d="$CACHE_DIR/directfb-1.4.16"
   if [ -d "$d/.git" ] \
-     && [ "$(git -C "$d" rev-parse HEAD 2>/dev/null)" = "$DIRECTFB_COMMIT" ] \
-     && [ -z "$(git -C "$d" status --porcelain 2>/dev/null)" ]; then
-    return 0
+     && [ "$(git -C "$d" rev-parse HEAD 2>/dev/null)" = "$DIRECTFB_COMMIT" ]; then
+    # Drop generated/ignored leftovers (ltmain.sh, Makefiles, config.status)
+    # so a stale broken symlink cannot poison the build.
+    git -C "$d" clean -fdxq 2>/dev/null || true
+    if [ -z "$(git -C "$d" status --porcelain 2>/dev/null)" ]; then
+      return 0
+    fi
   fi
   command -v git >/dev/null 2>&1 || return 1
   rm -rf "$d"
@@ -537,7 +541,8 @@ if [ "$SKIP_DIRECTFB" -eq 0 ] && [ -n "$SHIM_SYSROOT" ]; then
     DFB_WORK="$CACHE_DIR/directfb-build"
     rm -rf "$DFB_WORK"
     cp -a "$DIRECTFB_SRC" "$DFB_WORK"
-    if ! (
+    set +e
+    (
       set -e
       cd "$DFB_WORK"
       patch -p1 --fuzz=0 < "$REPO_ROOT/tools/build-directfb/directfb-full.diff"
@@ -576,6 +581,15 @@ CEOF
       export CC=arm-linux-gnueabi-gcc
       export CFLAGS="-O2 -march=armv5t -mfloat-abi=soft -fno-stack-protector -U_TIME_BITS -U_FILE_OFFSET_BITS -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-implicit-int -Wno-deprecated-declarations -Wno-unused-result -Wno-format -Wno-format-truncation -Wno-stringop-overflow -Wno-discarded-qualifiers --sysroot=$SHIM_SYSROOT"
       export LDFLAGS="--sysroot=$SHIM_SYSROOT -Wl,-rpath-link,$SHIM_SYSROOT/lib:$SHIM_SYSROOT/usr/lib"
+
+      # Modern libtool may leave ltmain.sh as a symlink to build-aux; some
+      # hosts lack that target, which makes configure fail with
+      # "cannot find required auxiliary files: ltmain.sh". Force a real copy.
+      if ! libtoolize --copy --force >/dev/null 2>&1; then
+        err "libtoolize --copy --force failed; install the libtool package (ltmain.sh)"
+        exit 1
+      fi
+
       ./autogen.sh \
         --host=arm-linux-gnueabi \
         --prefix=/usr \
@@ -596,9 +610,14 @@ CEOF
         done
       fi
       cp systems/fbdev/.libs/libdirectfb_fbdev.so "$DFB_SO_OUT"
-    ) >"$DFB_LOG" 2>&1; then
-      err "DirectFB build failed (log: $DFB_LOG). Last 40 lines:"
-      tail -n 40 "$DFB_LOG" >&2
+    ) >"$DFB_LOG" 2>&1
+    DFB_RC=$?
+    set -e
+    if [ "$DFB_RC" -ne 0 ]; then
+      err "DirectFB build failed (log: $DFB_LOG)."
+      grep -E 'error:|Error [0-9]|FAILED|cannot find|No such file' "$DFB_LOG" | tail -n 15 >&2 || true
+      echo "--- last 15 log lines ---" >&2
+      tail -n 15 "$DFB_LOG" >&2
       exit 1
     fi
     BAD_DFB_GLIBC=$(arm-linux-gnueabi-objdump -T "$DFB_SO_OUT" 2>/dev/null \
