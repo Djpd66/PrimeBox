@@ -498,6 +498,8 @@ if [ -n "$SHIM_SYSROOT" ]; then
       | awk -F_ '{split($2,v,"."); if (v[1]+0>2 || (v[1]+0==2 && v[2]+0>7)) print}' | sort -u || true)
     if [ -n "$BAD_VER" ]; then
       err "$f references unsupported GLIBC > 2.7 symbols: $BAD_VER"
+      arm-linux-gnueabi-objdump -T "$REPO_ROOT/scripts/shims/$f" 2>/dev/null \
+        | grep -E 'GLIBC_2\.(8|9|[1-9][0-9])' >&2 || true
       exit 1
     fi
     BAD_SYM=$(arm-linux-gnueabi-nm -u -D "$REPO_ROOT/scripts/shims/$f" 2>/dev/null \
@@ -622,13 +624,41 @@ int __isoc23_sscanf(const char *str, const char *fmt, ...)
     __builtin_va_end(ap);
     return r;
 }
+
+/* Forward glibc 2.28+ fcntl/fcntl64 redirections (Ubuntu 22.04/24.04+) directly
+ * to the kernel syscall so libdirectfb_fbdev.so never requires GLIBC_2.28. */
+#ifdef SYS_fcntl64
+__attribute__((visibility("hidden")))
+int fcntl64(int fd, int cmd, ...)
+{
+    __builtin_va_list ap;
+    __builtin_va_start(ap, cmd);
+    unsigned long arg = __builtin_va_arg(ap, unsigned long);
+    __builtin_va_end(ap);
+    return (int)syscall(SYS_fcntl64, fd, cmd, arg);
+}
+#endif
+
+__attribute__((visibility("hidden")))
+int fcntl(int fd, int cmd, ...)
+{
+    __builtin_va_list ap;
+    __builtin_va_start(ap, cmd);
+    unsigned long arg = __builtin_va_arg(ap, unsigned long);
+    __builtin_va_end(ap);
+#ifdef SYS_fcntl64
+    return (int)syscall(SYS_fcntl64, fd, cmd, arg);
+#else
+    return (int)syscall(SYS_fcntl, fd, cmd, arg);
+#endif
+}
 CEOF
       fi
 
       export PATH="$CACHE_DIR/bin:$PATH"
       export CC=arm-linux-gnueabi-gcc
       export CFLAGS="-O2 -march=armv5t -mfloat-abi=soft -fno-stack-protector -U_TIME_BITS -U_FILE_OFFSET_BITS -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-implicit-int -Wno-deprecated-declarations -Wno-unused-result -Wno-format -Wno-format-truncation -Wno-stringop-overflow -Wno-discarded-qualifiers --sysroot=$SHIM_SYSROOT"
-      export LDFLAGS="--sysroot=$SHIM_SYSROOT -Wl,-rpath-link,$SHIM_SYSROOT/lib:$SHIM_SYSROOT/usr/lib"
+      export LDFLAGS="-L$SHIM_SYSROOT/lib -L$SHIM_SYSROOT/usr/lib --sysroot=$SHIM_SYSROOT -Wl,-rpath-link,$SHIM_SYSROOT/lib:$SHIM_SYSROOT/usr/lib"
 
       # DirectFB's autogen.sh uses the deprecated `libtoolize --automake`
       # and some libtool versions install no ltmain.sh at all, which makes
@@ -685,6 +715,8 @@ CEOF
       | awk -F_ '{split($2,v,"."); if (v[1]+0>2 || (v[1]+0==2 && v[2]+0>7)) print}' | sort -u || true)
     if [ -n "$BAD_DFB_GLIBC" ]; then
       err "$DFB_SO_OUT references unsupported GLIBC > 2.7 symbols: $BAD_DFB_GLIBC"
+      arm-linux-gnueabi-objdump -T "$DFB_SO_OUT" 2>/dev/null \
+        | grep -E 'GLIBC_2\.(8|9|[1-9][0-9])' >&2 || true
       exit 1
     fi
     BAD_DFB_SYM=$(arm-linux-gnueabi-nm -u -D "$DFB_SO_OUT" 2>/dev/null \
