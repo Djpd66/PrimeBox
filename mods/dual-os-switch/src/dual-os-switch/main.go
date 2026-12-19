@@ -1,7 +1,7 @@
 // Command dual-os-helper is the loopback-only helper for the official EngineX
 // "Dual OS Switch" Mod (#482). One static Go binary per architecture
 // (linux/arm GOARM=7, linux/arm64), stdlib only, zero external runtime deps.
-//
+
 //	dual-os-helper serve|health|health-once|stop
 package main
 
@@ -38,7 +38,7 @@ func stateDir() string {
 	if base == "" {
 		base = "/data/enginex/mods-state"
 	}
-	base, _ = filepath.Abs(base)
+	base, _ = filepath.EvalSymlinks(base)
 	if r, err := filepath.EvalSymlinks(base); err == nil {
 		base = r
 	}
@@ -46,7 +46,14 @@ func stateDir() string {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stderr))
+	logFile, err := os.OpenFile("/data/dual-os-boot.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to open log file: %v\n", err)
+	}
+	defer logFile.Close()
+	fmt.Fprintln(logFile, "["+time.Now().Format(time.RFC3339)+"] dual-os-helper started")
+	exitCode := run(os.Args[1:], os.Stderr)
+	os.Exit(exitCode)
 }
 
 func run(args []string, stderr io.Writer) int {
@@ -306,3 +313,4 @@ func (h httpHandler) handle(conn net.Conn) {
 		writeJSON(conn, 501, map[string]string{"error": "unsupported method"})
 	}
 }
+
