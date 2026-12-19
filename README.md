@@ -2,7 +2,7 @@
 
 Run the standalone **rekordbox-based XDJ-RX3 (firmware v1.20) or XDJ-XZ (v1.26) runtime** on supported Denon DJ hardware running EngineX OS.
 
-PrimeBox provides the compatibility layer, build tooling and EngineX integration needed to adapt the Pioneer DJ runtime to the target hardware. With **Dual Boot Switch 1.1.0**, you can choose between:
+PrimeBox provides the compatibility layer, build tooling and EngineX integration needed to adapt the Pioneer DJ runtime to the target hardware. With **Dual Boot Switch 1.2.0**, you can choose between:
 
 - **EngineX OS**
 - **XDJ-RX3**
@@ -33,7 +33,7 @@ Supported targets:
 | Audio | Working | 44.1 kHz, master and headphone outputs; multi-channel ALSA / XMOS |
 | Beat FX / Sound Color FX | Working | Prime 4 control and display integration |
 | Prime 4 (JC11) build target | Working | Ubuntu build pipeline |
-| Dual Boot Switch 1.1.0 | Working | EngineX OS / XDJ-RX3 / XDJ-XZ selection |
+| Dual Boot Switch 1.2.0 | Working | EngineX OS / XDJ-RX3 / XDJ-XZ selection |
 
 “Working” describes the current project test status; hardware and firmware combinations may still behave differently. See [Known limitations and safety](#known-limitations-and-safety).
 
@@ -63,7 +63,7 @@ Use WinSCP in **binary** transfer mode. Copy the generated folders/files to the 
 | `DOWGRANIA/data/xz-run` | `/data/xz-run` |
 | `DOWGRANIA/data/enginex/rkb` | `/data/enginex/rkb` |
 | `DOWGRANIA/fix-on-deck.sh` | `/data/fix-on-deck.sh` |
-| `DOWGRANIA/dual-os-switch-1.1.0.tar.gz` | EngineX Web Console → Mods |
+| `DOWGRANIA/dual-os-switch-1.2.0.tar.gz` | EngineX Web Console → Mods |
 
 Copy directories as directories; do not flatten their contents. The generated `fix-on-deck.sh` script repairs permissions and symlinks that may not survive a Windows file-transfer workflow.
 
@@ -176,7 +176,7 @@ If the script stops with an error, keep the terminal output. Check that the sele
 
 ---
 
-## Dual Boot Switch 1.1.0
+## Dual Boot Switch 1.2.0
 
 The mod integrates runtime selection into EngineX:
 
@@ -201,7 +201,7 @@ Rebuild the mod archive with:
 ./scripts/build-dual-os-switch.sh
 ```
 
-The build produces static ARM helper binaries for armv7 and arm64.
+The script reads the version from `mods/dual-os-switch/mod.json`, runs Go formatting, vetting and tests, cross-compiles static ARM helper binaries for armv7 and arm64, then creates a reproducible archive at the repository root. The current module version is **1.2.0**, so the generated file is `dual-os-switch-1.2.0.tar.gz`. The packaging step copies the generated versioned archive into `DOWGRANIA/`.
 
 ---
 
