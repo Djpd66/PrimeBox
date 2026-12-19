@@ -2,7 +2,7 @@
 // "Dual OS Switch" Mod (#482). One static Go binary per architecture
 // (linux/arm GOARM=7, linux/arm64), stdlib only, zero external runtime deps.
 
-//	dual-os-helper serve|health|health-once|stop
+// dual-os-helper serve|health|health-once|stop
 package main
 
 import (
@@ -313,4 +313,3 @@ func (h httpHandler) handle(conn net.Conn) {
 		writeJSON(conn, 501, map[string]string{"error": "unsupported method"})
 	}
 }
-
