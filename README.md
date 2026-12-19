@@ -85,6 +85,97 @@ The Mod Hub panel also provides runtime and boot-mode controls. The EngineX Web 
 
 ---
 
+## Using `install.sh`
+
+`install.sh` is the main automated setup script. It can download the official firmware ZIP, obtain the matching AES key from the vendor's GPL source archives, extract the firmware, build the compatibility components and assemble the `DOWGRANIA/` transfer package.
+
+Run it from the repository root on Ubuntu:
+
+```bash
+chmod +x install.sh
+./install.sh --help
+```
+
+The first argument is the output/work directory. If omitted, the current directory is used. The target is selected with `--target`.
+
+### Full installation build
+
+Build both supported runtimes and create the combined Dual Boot package:
+
+```bash
+sudo ./install.sh extracted/ --target=all
+```
+
+Build only one runtime:
+
+```bash
+sudo ./install.sh extracted/ --target=rx3
+sudo ./install.sh extracted/ --target=xz
+```
+
+Targets:
+
+| Option | What it builds |
+|---|---|
+| `--target=rx3` | XDJ-RX3 firmware v1.20 |
+| `--target=xz` | XDJ-XZ firmware v1.26 |
+| `--target=all` | Both runtimes and the unified Dual Boot package |
+
+If `--target` is omitted in an interactive terminal, the script displays a menu. In a non-interactive session, it defaults to `all`.
+
+The script checks for required build tools and may request root privileges (or use `sudo`) to install missing Ubuntu dependencies. Run the full build with an account that can use `sudo`. Downloads and extracted working files are stored under the chosen output directory; the AES key files are placed in the repository's `keys/` directory.
+
+### Download and key-only modes
+
+These modes are useful when you want to prepare inputs separately from compilation:
+
+```bash
+# Download firmware and obtain/extract the AES key, but skip compilation
+./install.sh extracted/ --target=rx3 --download-only
+
+# Same as --download-only
+./install.sh extracted/ --target=xz --skip-build
+
+# Download/unzip firmware only; skip GPL key extraction and build
+./install.sh extracted/ --target=all --skip-key
+
+# Extract the AES key from GPL archives only; do not download firmware or build
+./install.sh extracted/ --target=rx3 --key-only
+
+# Force re-download of GPL archives and re-extract the key
+./install.sh extracted/ --target=all --force-key
+```
+
+Notes:
+- `--download-only` and `--skip-build` still perform the firmware/key preparation steps; they do not compile the runtime.
+- `--skip-key` skips key extraction as well as compilation. Use it only when you intentionally want the firmware ZIP download/unpack step without preparing keys.
+- `--key-only` skips firmware download and compilation. It searches the vendor GPL archives for the key.
+- Existing firmware downloads and valid key files are reused where possible. `--force-key` tells the script to fetch GPL archives again.
+- `--keep-gpl-tmp` keeps temporary unpacked GPL files for troubleshooting. Without it, the script removes those temporary GPL working files after successful key extraction.
+
+### All options
+
+| Option | Description |
+|---|---|
+| `--target=MODEL` | Select `xz`, `rx3` or `all`. |
+| `--download-only` | Download firmware and extract/verify AES key(s); skip build. |
+| `--skip-build` | Alias for `--download-only`. |
+| `--skip-key` | Skip GPL/key extraction and build. |
+| `--key-only` | Skip firmware download and build; extract AES key(s) only. |
+| `--force-key` | Re-download GPL archives even if a key file already exists. |
+| `--keep-gpl-tmp` | Keep temporary GPL extraction files in the output directory. |
+| `-h`, `--help` | Print the script's usage information. |
+
+### What happens when it finishes?
+
+A successful full build creates or updates `DOWGRANIA/` in the repository root (not inside the output directory). It contains the directory structure and files intended for transfer to the deck, including `fix-on-deck.sh` and the Dual Boot Switch archive.
+
+Continue with [Transfer the payload](#2-transfer-the-payload) and [Repair and validate on the device](#3-repair-and-validate-on-the-device) in the Quick start section. Read `DOWGRANIA/PRZECZYTAJ.txt` for the generated Polish transfer notes.
+
+If the script stops with an error, keep the terminal output. Check that the selected target, available disk space, network connection and required build dependencies are correct before rerunning it. Do not share AES keys or proprietary firmware when asking for help.
+
+---
+
 ## Dual Boot Switch 1.1.0
 
 The mod integrates runtime selection into EngineX:
