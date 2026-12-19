@@ -463,3 +463,16 @@ func TestStartWithoutModelUsesRememberedBootModel(t *testing.T) {
 		t.Fatalf("marker = %q, want remembered boot model xz", raw)
 	}
 }
+
+func TestStateDirNonExistentBase(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "does-not-exist-yet")
+	t.Setenv("ENGINEX_MOD_STATE", missing)
+	got := stateDir()
+	want := filepath.Join(missing, "dual-os-switch")
+	if got != want {
+		t.Fatalf("stateDir() = %q, want %q", got, want)
+	}
+	if !filepath.IsAbs(got) {
+		t.Fatalf("stateDir() must return an absolute path, got %q", got)
+	}
+}

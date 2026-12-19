@@ -70,13 +70,42 @@ if ! cmp -s "$LAUNCH" "$REPO_ROOT/deploy/prime4-enginex/rkb/launch.sh"; then
     fail "deploy/prime4-enginex/rkb/launch.sh differs from scripts/device/enginex-rkb/launch.sh"
 fi
 
-# 9. meta.json advertises both models (what makes the 1.1.0 UI show RX3 + XZ).
+# 9. meta.json advertises both models (what makes the 1.1.0+ UI show RX3 + XZ).
 python3 - "$REPO_ROOT/scripts/device/enginex-rkb/meta.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 ids = {m["id"] for m in d.get("models", [])}
 assert ids == {"rx3", "xz"}, f"models = {ids}"
 PY
+
+# 10. Deploy copies of fix-dev.sh and usb-watch.sh must stay byte-identical
+#     to scripts/device/ so XDJ-XZ never gets hardcoded /data/rbx3-run scripts.
+if ! cmp -s "$REPO_ROOT/scripts/device/fix-dev.sh" "$REPO_ROOT/deploy/prime4-enginex/rkb/assets/fix-dev.sh"; then
+    fail "deploy/prime4-enginex/rkb/assets/fix-dev.sh differs from scripts/device/fix-dev.sh"
+fi
+if ! cmp -s "$REPO_ROOT/scripts/device/usb-watch.sh" "$REPO_ROOT/deploy/prime4-enginex/rkb/assets/usb-watch.sh"; then
+    fail "deploy/prime4-enginex/rkb/assets/usb-watch.sh differs from scripts/device/usb-watch.sh"
+fi
+
+# 11. fix-dev.sh must guard mountpoint before removing $CHROOT/dev.
+if ! grep -q 'refusing to remove active mountpoint' "$REPO_ROOT/scripts/device/fix-dev.sh"; then
+    fail "scripts/device/fix-dev.sh missing active-mountpoint guard before rm -rf"
+fi
+if ! grep -q 'CHROOT="\$1"' "$REPO_ROOT/scripts/device/fix-dev.sh"; then
+    fail "scripts/device/fix-dev.sh must accept chroot directory via \$1"
+fi
+
+# 12. launch.sh must record a clear error in ENGINEX_LAUNCH_LOG when assets are missing.
+mkdir -p "$TMP/empty-rkb/assets"
+LOG="$TMP/launch.log"
+if env ENGINEX_RKB_DIR="$TMP/empty-rkb" ENGINEX_RKB_MANAGED=1 \
+    ENGINEX_LAUNCH_LOG="$LOG" DUALBOOT_MODEL=rx3 \
+    sh "$LAUNCH" >/dev/null 2>&1; then
+    fail "launch.sh unexpectedly succeeded with empty assets"
+fi
+if ! grep -q 'missing required runtime asset' "$LOG" 2>/dev/null; then
+    fail "launch.sh did not record missing asset error in ENGINEX_LAUNCH_LOG"
+fi
 
 if [ "$FAILS" -ne 0 ]; then
     echo "$FAILS failure(s)" >&2

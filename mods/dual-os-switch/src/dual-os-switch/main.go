@@ -38,8 +38,10 @@ func stateDir() string {
 	if base == "" {
 		base = "/data/enginex/mods-state"
 	}
-	base, _ = filepath.EvalSymlinks(base)
-	if r, err := filepath.EvalSymlinks(base); err == nil {
+	if abs, err := filepath.Abs(base); err == nil {
+		base = abs
+	}
+	if r, err := filepath.EvalSymlinks(base); err == nil && r != "" {
 		base = r
 	}
 	return filepath.Join(base, "dual-os-switch")
@@ -49,11 +51,11 @@ func main() {
 	logFile, err := os.OpenFile("/data/dual-os-boot.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to open log file: %v\n", err)
+	} else {
+		fmt.Fprintln(logFile, "["+time.Now().Format(time.RFC3339)+"] dual-os-helper started")
+		_ = logFile.Close()
 	}
-	defer logFile.Close()
-	fmt.Fprintln(logFile, "["+time.Now().Format(time.RFC3339)+"] dual-os-helper started")
-	exitCode := run(os.Args[1:], os.Stderr)
-	os.Exit(exitCode)
+	os.Exit(run(os.Args[1:], os.Stderr))
 }
 
 func run(args []string, stderr io.Writer) int {

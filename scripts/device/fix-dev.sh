@@ -12,13 +12,19 @@ fi
 
 mkdir -p "$CHROOT" "$CHROOT/proc" "$CHROOT/sys" "$CHROOT/tmp" "$CHROOT/etc"
 
-umount "$CHROOT/dev" 2>/dev/null
+if mountpoint -q "$CHROOT/dev" 2>/dev/null; then
+  umount "$CHROOT/dev" 2>/dev/null || umount -l "$CHROOT/dev" 2>/dev/null || true
+fi
+if mountpoint -q "$CHROOT/dev" 2>/dev/null; then
+  echo "ERROR: $CHROOT/dev is still mounted; refusing to remove active mountpoint" >&2
+  exit 1
+fi
 rm -rf "$CHROOT/dev"
 mkdir -p "$CHROOT/dev"
-mount --bind /dev "$CHROOT/dev"
-mountpoint -q "$CHROOT/proc" || mount --bind /proc "$CHROOT/proc"
-mountpoint -q "$CHROOT/sys"  || mount --bind /sys  "$CHROOT/sys"
-mountpoint -q "$CHROOT/tmp"  || mount --bind /tmp  "$CHROOT/tmp"
+mount --bind /dev "$CHROOT/dev" || { echo "ERROR: failed to bind-mount /dev -> $CHROOT/dev" >&2; exit 1; }
+mountpoint -q "$CHROOT/proc" || mount --bind /proc "$CHROOT/proc" || { echo "ERROR: failed to bind-mount /proc -> $CHROOT/proc" >&2; exit 1; }
+mountpoint -q "$CHROOT/sys"  || mount --bind /sys  "$CHROOT/sys"  || { echo "ERROR: failed to bind-mount /sys -> $CHROOT/sys" >&2; exit 1; }
+mountpoint -q "$CHROOT/tmp"  || mount --bind /tmp  "$CHROOT/tmp"  || { echo "ERROR: failed to bind-mount /tmp -> $CHROOT/tmp" >&2; exit 1; }
 
 # Ensure USB/media mount roots exist inside host & chroot
 mkdir -p /media/usb1 /media/usb2 "$CHROOT/media/usb1" "$CHROOT/media/usb2"

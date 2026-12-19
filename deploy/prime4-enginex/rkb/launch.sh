@@ -93,6 +93,15 @@ export USBWATCH_MODE="${USBWATCH_MODE:-all}"
 
 echo "[dualboot-enginex] starting launch.sh (managed=${ENGINEX_RKB_MANAGED:-0}, model=$DUALBOOT_MODEL, device=$DUALBOOT_DEVICE, chroot=$CHROOT_DIR, rot=$DFB_ROTATE, scale=$DFB_SCALE_MODE)"
 
+LAUNCH_LOG="${ENGINEX_LAUNCH_LOG:-/data/dualboot-launch.log}"
+log_line() {
+    _msg="[$(date '+%F %T' 2>/dev/null || echo 'now')] [dualboot-enginex] $*"
+    echo "$_msg"
+    echo "$_msg" >> "$LAUNCH_LOG" 2>/dev/null || true
+}
+: > "$LAUNCH_LOG" 2>/dev/null || true
+log_line "starting launch.sh (managed=${ENGINEX_RKB_MANAGED:-0}, model=$DUALBOOT_MODEL, device=$DUALBOOT_DEVICE, chroot=$CHROOT_DIR, rot=$DFB_ROTATE, scale=$DFB_SCALE_MODE, model_file=$MODEL_FILE)"
+
 # If launched manually outside enginex-rkb.service, stop engine.service;
 # when managed by Dual OS Switch (ENGINEX_RKB_MANAGED=1), enginex-rkb.service handles engine.service
 # and stream-sync.service MUST stay running so Web Console :8080 can Return to Engine OS.
@@ -110,7 +119,7 @@ if [ "$DUALBOOT_DEVICE" = "JC11" ]; then
 fi
 
 # Kill any stale DualBoot Engine Prime4 processes from an interrupted run
-for p in $(ps w | awk '$0 ~ /[r]oot\/pdj\/[r]bp|[e]db_streamd|[u]sb-watch/ {print $1}'); do
+for p in $(ps w 2>/dev/null | awk '$0 ~ /[r]oot\/pdj\/[r]bp|[e]db_streamd|[u]sb-watch/ {print $1}'); do
     kill -9 "$p" 2>/dev/null || true
 done
 
@@ -119,35 +128,45 @@ USB_WATCH=$(pick_asset usb-watch.sh)
 KNOB_SO=$(pick_asset knobshim2.so)
 AUDIO_SO=$(pick_asset audioshim.so)
 FB_SO=$(pick_asset fbshim-tsc.so)
-DFB_SO=$(pick_asset libdirectfb_fbdev-rot16.so)
+DFB_SO=$(pick_asset "libdirectfb_fbdev-rot16-$DUALBOOT_MODEL.so")
+if [ ! -e "$DFB_SO" ]; then
+    DFB_SO=$(pick_asset libdirectfb_fbdev-rot16.so)
+fi
 
 for req in "$FIX_DEV" "$USB_WATCH" "$RBP_BIN" "$KNOB_SO" "$AUDIO_SO" "$FB_SO" "$DFB_SO"; do
     if [ ! -e "$req" ]; then
-        echo "[dualboot-enginex] ERROR: missing required runtime asset: $req" >&2
+        log_line "ERROR: missing required runtime asset: $req (triggering fallback to EngineX OS)" >&2
         exit 1
     fi
 done
 
 if [ ! -d "$CHROOT_DIR/lib" ] || [ ! -x "$CHROOT_DIR/lib/ld-linux.so.3" ]; then
-    echo "[dualboot-enginex] ERROR: missing soft-float chroot for model=$DUALBOOT_MODEL at $CHROOT_DIR" >&2
+    log_line "ERROR: missing soft-float chroot for model=$DUALBOOT_MODEL at $CHROOT_DIR (missing executable lib/ld-linux.so.3)" >&2
     exit 1
 fi
 
-sh "$FIX_DEV" "$CHROOT_DIR"
+log_line "assets verified: rbp=$RBP_BIN dfb=$DFB_SO fix_dev=$FIX_DEV usb_watch=$USB_WATCH"
 
-cp "$RBP_BIN" "$CHROOT_DIR/root/pdj/rbp"
+if ! sh "$FIX_DEV" "$CHROOT_DIR" >> "$LAUNCH_LOG" 2>&1; then
+    log_line "ERROR: fix-dev.sh failed for chroot=$CHROOT_DIR (see $LAUNCH_LOG)" >&2
+    exit 1
+fi
+
+mkdir -p "$CHROOT_DIR/root/pdj" "$CHROOT_DIR/usr/lib" || {
+    log_line "ERROR: cannot create target directories in $CHROOT_DIR" >&2
+    exit 1
+}
+
+cp "$RBP_BIN" "$CHROOT_DIR/root/pdj/rbp" || { log_line "ERROR: failed copying $RBP_BIN" >&2; exit 1; }
 chmod 755 "$CHROOT_DIR/root/pdj/rbp"
 
-cp "$KNOB_SO" "$CHROOT_DIR/root/pdj/knobshim.so"
-cp "$KNOB_SO" "$CHROOT_DIR/usr/lib/knobshim.so"
+cp "$KNOB_SO" "$CHROOT_DIR/root/pdj/knobshim.so" && cp "$KNOB_SO" "$CHROOT_DIR/usr/lib/knobshim.so" || { log_line "ERROR: failed copying knobshim2.so" >&2; exit 1; }
 chmod 755 "$CHROOT_DIR/root/pdj/knobshim.so" "$CHROOT_DIR/usr/lib/knobshim.so"
 
-cp "$AUDIO_SO" "$CHROOT_DIR/root/pdj/audioshim.so"
-cp "$AUDIO_SO" "$CHROOT_DIR/usr/lib/audioshim.so"
+cp "$AUDIO_SO" "$CHROOT_DIR/root/pdj/audioshim.so" && cp "$AUDIO_SO" "$CHROOT_DIR/usr/lib/audioshim.so" || { log_line "ERROR: failed copying audioshim.so" >&2; exit 1; }
 chmod 755 "$CHROOT_DIR/root/pdj/audioshim.so" "$CHROOT_DIR/usr/lib/audioshim.so"
 
-cp "$FB_SO" "$CHROOT_DIR/root/pdj/fbshim.so"
-cp "$FB_SO" "$CHROOT_DIR/usr/lib/fbshim.so"
+cp "$FB_SO" "$CHROOT_DIR/root/pdj/fbshim.so" && cp "$FB_SO" "$CHROOT_DIR/usr/lib/fbshim.so" || { log_line "ERROR: failed copying fbshim-tsc.so" >&2; exit 1; }
 chmod 755 "$CHROOT_DIR/root/pdj/fbshim.so" "$CHROOT_DIR/usr/lib/fbshim.so"
 
 DFB_SYS_DIR=""
@@ -162,8 +181,9 @@ if [ -z "$DFB_SYS_DIR" ]; then
     fi
     mkdir -p "$DFB_SYS_DIR"
 fi
-cp "$DFB_SO" "$DFB_SYS_DIR/libdirectfb_fbdev.so"
+cp "$DFB_SO" "$DFB_SYS_DIR/libdirectfb_fbdev.so" || { log_line "ERROR: failed copying DirectFB module to $DFB_SYS_DIR" >&2; exit 1; }
 chmod 755 "$DFB_SYS_DIR/libdirectfb_fbdev.so"
+log_line "DirectFB module installed: $DFB_SYS_DIR/libdirectfb_fbdev.so (from $DFB_SO)"
 
 rm -f /tmp/guard_LocalDBServer /tmp/req_LocalDBServer /tmp/knobshim.log /tmp/audioshim.log /tmp/fbshim-tsc.log /tmp/dfbdig*.log /tmp/rot_surface.dump
 rm -f /data/rbp-p.log /data/edb_d.log
@@ -172,6 +192,12 @@ export EDB_BIN=/usr/bin
 chroot "$CHROOT_DIR" /lib/ld-linux.so.3 /usr/bin/edb_streamd >/data/edb_d.log 2>&1 &
 EDB_PID=$!
 sleep 1
+if ! kill -0 "$EDB_PID" 2>/dev/null; then
+    log_line "WARN: edb_streamd exited early (see /data/edb_d.log)"
+    tail -n 10 /data/edb_d.log >> "$LAUNCH_LOG" 2>/dev/null || true
+else
+    log_line "edb_streamd running (pid=$EDB_PID)"
+fi
 
 sh "$USB_WATCH" stop >/dev/null 2>&1 || true
 
@@ -221,6 +247,7 @@ case "${DUALBOOT_AUTOIP:-auto}" in
 esac
 
 chroot "$CHROOT_DIR" env \
+    HOME=/root \
     DUALBOOT_MODEL="$DUALBOOT_MODEL" \
     DUALBOOT_DEVICE="$DUALBOOT_DEVICE" \
     DFB_ROTATE="$DFB_ROTATE" \
@@ -234,6 +261,7 @@ chroot "$CHROOT_DIR" env \
     LD_PRELOAD=/usr/lib/fbshim.so:/usr/lib/audioshim.so:/usr/lib/knobshim.so \
     /lib/ld-linux.so.3 /root/pdj/rbp $RBP_NET_FLAG </dev/null >/data/rbp-p.log 2>&1 &
 RBP_PID=$!
+log_line "launched rbp (pid=$RBP_PID, net_flag=${RBP_NET_FLAG:-autoip})"
 
 # Wait briefly for udev_usb1 FIFO to open, then start usb-watch
 for _ in $(seq 1 30); do
@@ -245,7 +273,10 @@ for _ in $(seq 1 30); do
 done
 
 if kill -0 "$RBP_PID" 2>/dev/null; then
-    sh "$USB_WATCH" start >/dev/null 2>&1 || true
+    CHROOT_DIR="$CHROOT_DIR" DUALBOOT_MODEL="$DUALBOOT_MODEL" sh "$USB_WATCH" start >/dev/null 2>&1 || true
+    log_line "rbp alive; usb-watch started for chroot=$CHROOT_DIR"
+else
+    log_line "ERROR: rbp exited during startup before opening udev_usb1"
 fi
 
 # Foreground wait while rbp stays alive
@@ -253,5 +284,16 @@ RC=0
 wait "$RBP_PID" || RC=$?
 if [ "$STOPPING" -eq 1 ]; then
     RC=0
+fi
+if [ "$RC" -ne 0 ]; then
+    log_line "ERROR: rbp exited with code=$RC (systemd will restore EngineX OS)"
+    {
+        echo "--- tail /data/rbp-p.log ---"
+        tail -n 30 /data/rbp-p.log 2>/dev/null || true
+        echo "--- tail /data/edb_d.log ---"
+        tail -n 15 /data/edb_d.log 2>/dev/null || true
+    } >> "$LAUNCH_LOG" 2>/dev/null || true
+else
+    log_line "launch.sh exiting cleanly (code=0)"
 fi
 exit "$RC"

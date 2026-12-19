@@ -172,11 +172,29 @@ install -m 0755 "$SRC_TMPL/install-on-deck.sh" "$OUT_DIR/install-on-deck.sh"
 install -m 0755 "$SRC_TMPL/install-bundle-on-deck.sh" "$OUT_DIR/install-bundle-on-deck.sh"
 
 # Copy runtime assets built for Prime 4 (supports both XDJ-XZ & XDJ-RX3)
-for f in fix-dev.sh usb-watch.sh seqinject2 udplog knobshim2.so audioshim.so fbshim-tsc.so crashcatch.so rbp-audio rbp-audio-rx3 rbp-audio-xz libdirectfb_fbdev-rot16.so; do
+for f in fix-dev.sh usb-watch.sh seqinject2 udplog knobshim2.so audioshim.so fbshim-tsc.so crashcatch.so rbp-audio rbp-audio-rx3 rbp-audio-xz libdirectfb_fbdev-rot16.so libdirectfb_fbdev-rot16-rx3.so libdirectfb_fbdev-rot16-xz.so; do
   if [ -e "$PRIME4_DEPLOY/$f" ]; then
     install -m 0755 "$PRIME4_DEPLOY/$f" "$RKB_OUT/assets/$f"
   fi
 done
+
+# Fail loudly if required runtime binaries are missing so incomplete bundles
+# never silently trigger fallback to EngineX OS on the console.
+MISSING_ASSETS=()
+for req in fix-dev.sh usb-watch.sh knobshim2.so audioshim.so fbshim-tsc.so; do
+  [ -f "$RKB_OUT/assets/$req" ] || MISSING_ASSETS+=("$req")
+done
+if [ ! -f "$RKB_OUT/assets/rbp-audio" ] && [ ! -f "$RKB_OUT/assets/rbp-audio-rx3" ] && [ ! -f "$RKB_OUT/assets/rbp-audio-xz" ]; then
+  MISSING_ASSETS+=("rbp-audio-{rx3|xz}")
+fi
+if [ ! -f "$RKB_OUT/assets/libdirectfb_fbdev-rot16.so" ] && [ ! -f "$RKB_OUT/assets/libdirectfb_fbdev-rot16-rx3.so" ] && [ ! -f "$RKB_OUT/assets/libdirectfb_fbdev-rot16-xz.so" ]; then
+  MISSING_ASSETS+=("libdirectfb_fbdev-rot16.so")
+fi
+if [ "${#MISSING_ASSETS[@]}" -gt 0 ]; then
+  err "Incomplete EngineX bundle — missing required runtime asset(s): ${MISSING_ASSETS[*]}"
+  err "Ensure firmware rootfs (RX3/XZ) and DirectFB source cache are available before building."
+  exit 1
+fi
 
 # Link/copy cached EngineX release files if downloaded
 if [ -d "$ENGINEX_CACHE" ]; then

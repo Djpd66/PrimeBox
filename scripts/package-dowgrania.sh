@@ -54,11 +54,20 @@ else
     warn "deploy/prime4-enginex/rkb not found; run the build first"
 fi
 
-for f in "$REPO_ROOT"/dual-os-switch-*.tar.gz; do
-    if [ -f "$f" ]; then
-        cp -a "$f" "$OUT/"
-    fi
-done
+MOD_VER=""
+if [ -f "$REPO_ROOT/mods/dual-os-switch/mod.json" ] && command -v python3 >/dev/null 2>&1; then
+    MOD_VER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$REPO_ROOT/mods/dual-os-switch/mod.json" 2>/dev/null || true)"
+fi
+if [ -n "$MOD_VER" ] && [ -f "$REPO_ROOT/dual-os-switch-$MOD_VER.tar.gz" ]; then
+    cp -a "$REPO_ROOT/dual-os-switch-$MOD_VER.tar.gz" "$OUT/"
+    log "included dual-os-switch-$MOD_VER.tar.gz"
+else
+    for f in "$REPO_ROOT"/dual-os-switch-*.tar.gz; do
+        if [ -f "$f" ]; then
+            cp -a "$f" "$OUT/"
+        fi
+    done
+fi
 
 # --- fix-on-deck.sh ---------------------------------------------------------
 # One self-contained script: the symlink manifests are embedded below, so the
@@ -139,6 +148,13 @@ fix_tree "$RX3"
 fix_tree "$XZ"
 
 if [ -d "$RKB" ]; then
+    # Napraw ewentualne znaki CRLF (Windows/WinSCP tryb tekstowy) w skryptach i JSON/profile
+    for tf in "$RKB/launch.sh" "$RKB/stop.sh" "$RKB/meta.json" "$RKB/profile" "$RKB/assets/fix-dev.sh" "$RKB/assets/usb-watch.sh"; do
+        if [ -f "$tf" ] && grep -q "$(printf '\r')" "$tf" 2>/dev/null; then
+            warn "wykryto CRLF w $tf — konwertuje do LF"
+            tr -d '\r' < "$tf" > "$tf.lf.tmp" && mv -f "$tf.lf.tmp" "$tf"
+        fi
+    done
     chown -R 0:0 "$RKB" 2>/dev/null || true
     chmod 0755 "$RKB" 2>/dev/null || true
     chmod 0755 "$RKB/launch.sh" "$RKB/stop.sh" 2>/dev/null || true
@@ -147,17 +163,37 @@ if [ -d "$RKB" ]; then
         chmod 0755 "$RKB/assets" 2>/dev/null || true
         find "$RKB/assets" -type f -exec chmod 0755 {} \; 2>/dev/null || true
     fi
+    # Sprawdz komplet wymaganych binarek w assets/
+    for req in fix-dev.sh usb-watch.sh knobshim2.so audioshim.so fbshim-tsc.so; do
+        [ -f "$RKB/assets/$req" ] || warn "BRAK wymaganego pliku: $RKB/assets/$req (launch.sh zrobi fallback!)"
+    done
+    if [ ! -f "$RKB/assets/rbp-audio" ] && [ ! -f "$RKB/assets/rbp-audio-rx3" ] && [ ! -f "$RKB/assets/rbp-audio-xz" ]; then
+        warn "BRAK rbp-audio / rbp-audio-rx3 / rbp-audio-xz w $RKB/assets"
+    fi
+    if [ ! -f "$RKB/assets/libdirectfb_fbdev-rot16.so" ] && [ ! -f "$RKB/assets/libdirectfb_fbdev-rot16-rx3.so" ] && [ ! -f "$RKB/assets/libdirectfb_fbdev-rot16-xz.so" ]; then
+        warn "BRAK libdirectfb_fbdev-rot16.so w $RKB/assets"
+    fi
+    if [ -f "$RKB/assets/fix-dev.sh" ] && ! grep -q 'CHROOT=' "$RKB/assets/fix-dev.sh" 2>/dev/null; then
+        warn "STARY fix-dev.sh wykryty w $RKB/assets — ignoruje CHROOT_DIR i psuje start XDJ-XZ!"
+    fi
+    if [ -f "$RKB/assets/usb-watch.sh" ] && ! grep -q 'CHROOT_DIR' "$RKB/assets/usb-watch.sh" 2>/dev/null; then
+        warn "STARY usb-watch.sh wykryty w $RKB/assets — ignoruje CHROOT_DIR dla XDJ-XZ!"
+    fi
 fi
 
-if [ -f "$RX3/lib/ld-linux.so.3" ]; then
+if [ -x "$RX3/lib/ld-linux.so.3" ]; then
     log "XDJ-RX3 chroot gotowy: $RX3"
 else
-    warn "XDJ-RX3 chroot niekompletny: brak $RX3/lib/ld-linux.so.3"
+    warn "XDJ-RX3 chroot niekompletny: brak wykonywalnego $RX3/lib/ld-linux.so.3"
 fi
-if [ -f "$XZ/lib/ld-linux.so.3" ]; then
+if [ -x "$XZ/lib/ld-linux.so.3" ]; then
     log "XDJ-XZ chroot gotowy: $XZ"
 else
-    warn "XDJ-XZ chroot niekompletny: brak $XZ/lib/ld-linux.so.3"
+    warn "XDJ-XZ chroot niekompletny: brak wykonywalnego $XZ/lib/ld-linux.so.3"
+fi
+
+if command -v readelf >/dev/null 2>&1 && [ -f "$RKB/assets/libdirectfb_fbdev-rot16.so" ]; then
+    log "DirectFB NEEDED (generic): $(readelf -d "$RKB/assets/libdirectfb_fbdev-rot16.so" 2>/dev/null | awk '/NEEDED/ && /directfb|direct|fusion/ {print $NF}' | tr '\n' ' ')"
 fi
 
 if command -v enginex-rkb-switch >/dev/null 2>&1; then
@@ -166,6 +202,7 @@ fi
 
 log "Gotowe."
 log "Control Center -> Dual Boot: EngineX / XDJ-RX3 / XDJ-XZ."
+log "Po probie uruchomienia sprawdz: tail -n 50 /data/dualboot-launch.log /data/rbp-p.log"
 log "Jesli kafelek nadal pokazuje 'Not installed', zrestartuj mod lub urzadzenie."
 FOOTER
 } > "$FIX"
@@ -201,7 +238,8 @@ Foldery kopiuj w calosci (WinSCP moze zgubic symlinki — skrypt je odtworzy).
      /data/fix-on-deck.sh
 
 5) Mod (jesli jeszcze nie zainstalowany):
-     DOWGRANIA/dual-os-switch-1.1.0.tar.gz
+     DOWGRANIA/dual-os-switch-<wersja>.tar.gz (1.1.0 dziala na test-482-prime4;
+     1.2.0 po przebudowie build-dual-os-switch.sh zawiera poprawke stateDir)
    wgraj przez EngineX Web Console -> Mods i wlacz go.
 
 Nastepnie zaloguj sie na konsole po SSH i uruchom:
@@ -210,8 +248,14 @@ Nastepnie zaloguj sie na konsole po SSH i uruchom:
 
 Skrypt:
   - odtworzy symlinki w obu chrootach (Windows je gubi),
+  - wykryje/usunie znaki CRLF w skryptach,
+  - sprawdzi komplet plikow w assets/ oraz zgodnosc fix-dev.sh / usb-watch.sh,
   - ustawi wlasciciela 0:0 i chmody (launch.sh/stop.sh 0755),
   - sprawdzi chrooty i wykona enginex-rkb-switch validate.
+
+Diagnostyka po fallbacku do EngineX OS:
+   tail -n 60 /data/dualboot-launch.log /data/rbp-p.log /data/edb_d.log
+   journalctl -u enginex-rkb.service -n 50 --no-pager
 
 Po zakonczeniu: Control Center -> Dual Boot pokaze
 EngineX / XDJ-RX3 / XDJ-XZ. Wybierz model i potwierdz.

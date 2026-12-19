@@ -667,13 +667,16 @@ Skopiuj przez WinSCP (tryb BINARNY, bez rozpakowywania na Windows):
   2) DOWGRANIA/data/xz-run        ->  /data/xz-run
   3) DOWGRANIA/data/enginex/rkb   ->  /data/enginex/rkb  (utworz /data/enginex)
   4) DOWGRANIA/fix-on-deck.sh     ->  /data/fix-on-deck.sh
-  5) DOWGRANIA/dual-os-switch-1.1.0.tar.gz -> wgraj w EngineX Web Console -> Mods
+  5) DOWGRANIA/dual-os-switch-<wersja>.tar.gz -> wgraj w EngineX Web Console -> Mods
+     (1.1.0 dziala na test-482-prime4; dla 1.2.0 przebuduj ./scripts/build-dual-os-switch.sh)
 
 Nastepnie na konsoli (SSH):
      ssh root@<IP_KONSOLI> 'sh /data/fix-on-deck.sh'
 
-Skrypt odtworzy symlinki (Windows je gubi), ustawi wlasciciela 0:0 i chmody
-(launch.sh/stop.sh 0755), sprawdzi chrooty i wykona enginex-rkb-switch validate.
+Skrypt odtworzy symlinki (Windows je gubi), sprawdzi CRLF/komplet plikow/fix-dev.sh,
+ustawi wlasciciela 0:0 i chmody (launch.sh/stop.sh 0755) oraz wykona
+enginex-rkb-switch validate.
+Po ewentualnym fallbacku sprawdz: /data/dualboot-launch.log oraz /data/rbp-p.log
 Po wszystkim: Control Center -> Dual Boot: EngineX / XDJ-RX3 / XDJ-XZ.
 
 Szczegoly (po polsku): DOWGRANIA/PRZECZYTAJ.txt

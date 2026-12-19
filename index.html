@@ -80,6 +80,71 @@
   .pill{display:inline-block;border:1px solid #21415a;background:#0f1e2a;border-radius:6px;padding:0 7px;font-size:12px;color:#a9d8e8}
   footer{border-top:1px solid var(--line);padding:26px 24px 40px;color:var(--muted);font-size:13px}
   @media (max-width:640px){.kv{grid-template-columns:1fr}.kv dt{margin-top:8px}}
+  .emu-grid{display:grid;grid-template-columns:minmax(310px,1.05fr) minmax(300px,.95fr);gap:16px;margin:16px 0}
+  @media (max-width:860px){.emu-grid{grid-template-columns:1fr}}
+  .emu-screen{
+    background:#05080d;border:2px solid #223246;border-radius:16px;padding:18px;
+    min-height:290px;display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden;
+  }
+  .emu-screen.state-black{background:#020305;border-color:#2b3542}
+  .emu-screen.state-rx3{border-color:var(--accent);background:linear-gradient(160deg,#081522 0%,#060b11 100%)}
+  .emu-screen.state-xz{border-color:var(--accent2);background:linear-gradient(160deg,#071a16 0%,#060b11 100%)}
+  .emu-screen.state-fallback{border-color:var(--danger)}
+  .emu-topbar{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--muted);gap:8px;flex-wrap:wrap}
+  .emu-stage{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:18px 8px;gap:10px}
+  .emu-logo{font-size:30px;font-weight:800;letter-spacing:.12em;color:#e6eef8}
+  .emu-logo span{color:var(--accent)}
+  .emu-tile{
+    width:100%;max-width:340px;background:#153243;border:2px solid var(--accent);border-radius:14px;
+    padding:12px;display:flex;flex-direction:column;gap:8px;
+  }
+  .emu-tile-title{font-weight:700;font-size:15px;color:#fff}
+  .emu-tile-sub{font-size:12px;color:#9de8f7}
+  .emu-btns{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+  button.emu-btn{
+    appearance:none;border:1px solid #264861;background:#102233;color:#e8f4ff;
+    border-radius:8px;padding:8px 13px;font:600 13px/1.2 inherit;cursor:pointer;
+  }
+  button.emu-btn:hover:not(:disabled){background:#16344d;border-color:var(--accent)}
+  button.emu-btn:disabled{opacity:.45;cursor:not-allowed}
+  button.emu-btn.primary{background:#009bb5;border-color:#00c3e3;color:#051018}
+  button.emu-btn.primary:hover:not(:disabled){background:#00b6d4}
+  button.emu-btn.green{background:#12382c;border-color:#5ce7b0;color:#b8ffe2}
+  button.emu-btn.danger{background:#33151a;border-color:#fc8181;color:#ffd0d0}
+  .emu-presets{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 12px}
+  .emu-checks{display:grid;grid-template-columns:1fr;gap:7px;margin-top:8px}
+  .emu-check{
+    display:flex;align-items:flex-start;gap:9px;padding:7px 10px;border:1px solid var(--line);
+    border-radius:9px;background:#0c131c;font-size:13px;color:var(--text);cursor:pointer;
+  }
+  .emu-check input{margin-top:3px;accent-color:var(--accent)}
+  .emu-check small{display:block;color:var(--muted);font-size:12px}
+  .emu-state-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:14px 0}
+  .emu-kv{background:#0c131c;border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+  .emu-kv .k{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+  .emu-kv .v{font:600 13px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#d6f1ff;margin-top:2px;word-break:break-all}
+  .emu-log{
+    background:var(--code);border:1px solid var(--line);border-radius:12px;padding:12px 14px;
+    font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;max-height:290px;overflow:auto;
+  }
+  .emu-log .ln{padding:1px 0;white-space:pre-wrap}
+  .emu-log .ok{color:#5ce7b0}
+  .emu-log .warn{color:#f6ad55}
+  .emu-log .err{color:#fc8181}
+  .emu-log .info{color:#9fdff0}
+  .emu-log .muted{color:#6f8399}
+  textarea.emu-input{
+    width:100%;min-height:130px;background:var(--code);color:#dbe6f3;border:1px solid var(--line);
+    border-radius:10px;padding:10px 12px;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;resize:vertical;
+  }
+  .emu-findings{display:grid;gap:10px;margin-top:12px}
+  .emu-finding{border-left:3px solid var(--accent);background:#0d1722;padding:10px 14px;border-radius:0 10px 10px 0;font-size:13.5px}
+  .emu-finding.err{border-left-color:var(--danger);background:#201215}
+  .emu-finding.warn{border-left-color:var(--warn);background:#1c170f}
+  .emu-finding.ok{border-left-color:var(--accent2);background:#0e1f19}
+  .emu-status-tag{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;border:1px solid #29455c;color:#bfeaf5}
+  .emu-status-tag.err{border-color:#70333a;color:#ffb4b4;background:#2a1216}
+  .emu-status-tag.ok{border-color:#205c47;color:#a8f0d3;background:#0d241c}
 </style>
 </head>
 <body>
@@ -104,6 +169,7 @@
 
 <nav class="tabs">
   <div class="wrap">
+    <a href="#emulator">Emulator &amp; Diagnoza</a>
     <a href="#architecture">Architecture</a>
     <a href="#firmware">Firmware &amp; Patcher</a>
     <a href="#midi">MIDI &amp; Shims</a>
@@ -113,6 +179,149 @@
 </nav>
 
 <main class="wrap">
+
+  <!-- ================= EMULATOR & DIAGNOSTICS ================= -->
+  <section id="emulator">
+    <h2>Emulator przełączania &amp; Diagnostyka SSH</h2>
+    <p class="lead">
+      Wirtualny symulator kontraktu <strong>EngineX OS (test-482-prime4) → Dual Boot Switch → PrimeBox</strong>
+      dla <strong>Denon Prime 4 (JC11)</strong>. Odtwarza dokładny przepływ z repozytorium
+      (<code>dual-os-helper</code> → <code>enginex-rkb.service</code> → <code>launch.sh</code> → <code>fix-dev.sh</code> → <code>rbp</code>)
+      oraz pozwala zdiagnozować realne logi z konsoli.
+    </p>
+    <div class="note">
+      W przeglądarce nie uruchamiamy jądra Linux ARM32 ani zastrzeżonego firmware'u Pioneer/Denon — ten moduł
+      emuluje 1:1 logikę startu, walidacji i automatycznego fallbacku (<em>czarne logo Engine X → restart</em>).
+    </div>
+
+    <div class="emu-presets" style="align-items:center">
+      <a class="emu-btn green" href="/download/dual-os-switch-1.2.0.tar.gz" download="dual-os-switch-1.2.0.tar.gz" style="text-decoration:none;display:inline-block">Pobierz poprawiony dual-os-switch-1.2.0.tar.gz</a>
+      <span class="muted" style="font-size:12.5px">ARMv7 + ARM64 · static · testy Go i wirtualne E2E zaliczone</span>
+    </div>
+
+    <div class="emu-presets">
+      <button class="emu-btn green" type="button" id="preset-clean">Preset: Poprawna instalacja (po naprawie)</button>
+      <button class="emu-btn danger" type="button" id="preset-xz-fallback">Preset: Czarne logo → fallback (stary fix-dev.sh / XZ)</button>
+      <button class="emu-btn danger" type="button" id="preset-dfb-fallback">Preset: Czarne logo → fallback (SONAME DirectFB)</button>
+      <button class="emu-btn" type="button" id="preset-reset">Resetuj konsolę</button>
+    </div>
+
+    <div class="emu-grid">
+      <div class="card">
+        <div class="emu-screen" id="emu-screen">
+          <div class="emu-topbar">
+            <span id="emu-device-label">Prime 4 (JC11) · EngineX test-482-prime4</span>
+            <span class="emu-status-tag ok" id="emu-badge">ENGINE X</span>
+          </div>
+          <div class="emu-stage" id="emu-stage">
+            <div class="emu-logo">Engine <span>X</span></div>
+            <div class="emu-tile">
+              <div class="emu-tile-title">Control Center · Dual Boot</div>
+              <div class="emu-tile-sub" id="emu-tile-sub">READY · DualBoot Engine Prime4</div>
+              <div class="emu-btns">
+                <button class="emu-btn primary" type="button" data-launch="rx3">XDJ-RX3</button>
+                <button class="emu-btn primary" type="button" data-launch="xz">XDJ-XZ</button>
+                <button class="emu-btn" type="button" id="btn-stop" disabled>EngineX</button>
+              </div>
+            </div>
+          </div>
+          <div class="emu-topbar">
+            <span id="emu-footer-left">Mod: dual-os-switch 1.1.0 (127.0.0.1:17847)</span>
+            <span id="emu-footer-right">engine.service: active</span>
+          </div>
+        </div>
+
+        <div class="emu-state-row">
+          <div class="emu-kv"><div class="k">/run/enginex/rkb-model</div><div class="v" id="st-model">(brak)</div></div>
+          <div class="emu-kv"><div class="k">/run/enginex/rkb-active</div><div class="v" id="st-active">0</div></div>
+          <div class="emu-kv"><div class="k">CHROOT_DIR</div><div class="v" id="st-chroot">—</div></div>
+          <div class="emu-kv"><div class="k">lastError</div><div class="v" id="st-err">(brak)</div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h4>Symuluj usterki na konsoli (Fault Injection)</h4>
+        <div class="emu-checks">
+          <label class="emu-check">
+            <input type="checkbox" id="flt-old-fixdev" />
+            <span>Stary <code>fix-dev.sh</code> (ignoruje <code>$CHROOT_DIR</code>)
+              <small>Zawsze montuje <code>/data/rbx3-run</code> — start XDJ-XZ pada bez <code>/dev</code> i <code>subucom_spi3.x</code>.</small>
+            </span>
+          </label>
+          <label class="emu-check">
+            <input type="checkbox" id="flt-dfb-soname" />
+            <span>Niezgodny SONAME <code>libdirectfb_fbdev-rot16.so</code>
+              <small>Moduł zbudowany pod <code>.so.6</code> (RX3) uruchamiany na <code>.so.0</code> (XZ) → błąd <code>dlopen</code>.</small>
+            </span>
+          </label>
+          <label class="emu-check">
+            <input type="checkbox" id="flt-busy-dev" />
+            <span>Zajęty <code>$CHROOT/dev</code> podczas <code>umount</code>
+              <small>Bezpieczna wersja <code>fix-dev.sh</code> przerywa z błędem zamiast robić <code>rm -rf</code> na aktywnym <code>/dev</code>.</small>
+            </span>
+          </label>
+          <label class="emu-check">
+            <input type="checkbox" id="flt-symlinks" />
+            <span>Utracone symlinki w chroocie po WinSCP
+              <small><code>ld-linux.so.3</code> lub biblioteki współdzielone nie ładują się przy starcie <code>rbp</code>.</small>
+            </span>
+          </label>
+          <label class="emu-check">
+            <input type="checkbox" id="flt-crlf" />
+            <span>Znaki końca linii CRLF (<code>\r\n</code>) w <code>launch.sh</code>
+              <small>WinSCP w trybie tekstowym psuje shebang <code>#!/bin/sh\r</code> → natychmiastowy exit.</small>
+            </span>
+          </label>
+          <label class="emu-check">
+            <input type="checkbox" id="flt-missing-asset" />
+            <span>Brak wymaganego pliku w <code>/data/enginex/rkb/assets</code>
+              <small>Np. brak <code>libdirectfb_fbdev-rot16.so</code> lub <code>rbp-audio-xz</code>.</small>
+            </span>
+          </label>
+          <label class="emu-check">
+            <input type="checkbox" id="flt-helper-120" />
+            <span>Stara regresja <code>dual-os-switch 1.2.0</code> (<code>EvalSymlinks</code>)
+              <small>Nieistniejący katalog stanu powoduje utratę ścieżki <code>/data/enginex/mods-state</code>.</small>
+            </span>
+          </label>
+          <label class="emu-check">
+            <input type="checkbox" id="flt-rbp-crash" />
+            <span>Wczesny crash <code>rbp</code> (ALSA / <code>fb0</code> / <code>SIGSEGV</code>)
+              <small><code>rbp</code> zamyka się przed otwarciem <code>udev_usb1</code> → log trafia do <code>/data/dualboot-launch.log</code>.</small>
+            </span>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <h3>Przebieg wykonania i log <code>/data/dualboot-launch.log</code></h3>
+    <div class="emu-log" id="emu-log">
+      <div class="ln muted">Wybierz XDJ-RX3 lub XDJ-XZ na wirtualnym ekranie Prime 4, aby prześledzić sekwencję startową.</div>
+    </div>
+
+    <h3>Diagnoza realnej konsoli przez SSH</h3>
+    <p>Uruchom to bezpieczne polecenie (tylko odczyt) po fallbacku na Prime 4 i wklej wynik poniżej:</p>
+    <pre id="ssh-cmd">echo "=== VALIDATE ==="; enginex-rkb-switch validate 2>&amp;1; \
+echo "=== LAUNCH_LOG ==="; tail -n 60 /data/dualboot-launch.log 2>&amp;1; \
+echo "=== RBP_LOG ==="; tail -n 50 /data/rbp-p.log 2&gt;&amp;1; \
+echo "=== EDB_LOG ==="; tail -n 25 /data/edb_d.log 2&gt;&amp;1; \
+echo "=== ASSETS ==="; ls -la /data/enginex/rkb/assets 2&gt;&amp;1; \
+echo "=== FIXDEV ==="; grep -n "CHROOT=" /data/enginex/rkb/assets/fix-dev.sh 2&gt;&amp;1 || echo "OLD_FIXDEV"; \
+echo "=== JOURNAL ==="; journalctl -u enginex-rkb.service -n 60 --no-pager 2&gt;&amp;1</pre>
+    <div class="emu-presets">
+      <button class="emu-btn primary" type="button" id="btn-copy-ssh">Kopiuj polecenie SSH</button>
+      <span id="copy-status" class="muted" style="align-self:center;font-size:13px"></span>
+    </div>
+
+    <label for="log-input" style="display:block;font-weight:600;margin:14px 0 6px">Analizator wklejonych logów z konsoli:</label>
+    <textarea class="emu-input" id="log-input" placeholder="Wklej tutaj wyjście polecenia SSH (lub fragment journalctl / dualboot-launch.log / rbp-p.log)…"></textarea>
+    <div class="emu-presets">
+      <button class="emu-btn primary" type="button" id="btn-analyze">Analizuj logi</button>
+      <button class="emu-btn" type="button" id="btn-load-sample">Wstaw przykładowy log z fallbacku</button>
+      <button class="emu-btn" type="button" id="btn-clear-log">Wyczyść</button>
+    </div>
+    <div class="emu-findings" id="log-findings"></div>
+  </section>
 
   <!-- ================= ARCHITECTURE ================= -->
   <section id="architecture">
@@ -419,10 +628,382 @@ ssh root@&lt;IP_KONSOLI&gt; 'sh /data/fix-on-deck.sh'</pre>
 
 <footer>
   <div class="wrap">
-    DualBoot Engine Prime4 — EngineX / XDJ-RX3 / XDJ-XZ · dual-os-switch 1.1.0 ·
+    DualBoot Engine Prime4 — EngineX / XDJ-RX3 / XDJ-XZ · dual-os-switch 1.1.0 / 1.2.0 ·
     Pioneer DJ, rekordbox, XDJ-RX3, XDJ-XZ są znakami towarowymi ich właścicieli; Denon DJ, Prime, Engine OS — inMusic Brands, Inc.
   </div>
 </footer>
 
+<script>
+(function () {
+  var screenEl = document.getElementById('emu-screen');
+  var badgeEl = document.getElementById('emu-badge');
+  var stageEl = document.getElementById('emu-stage');
+  var footerLeft = document.getElementById('emu-footer-left');
+  var footerRight = document.getElementById('emu-footer-right');
+  var logEl = document.getElementById('emu-log');
+  var stModel = document.getElementById('st-model');
+  var stActive = document.getElementById('st-active');
+  var stChroot = document.getElementById('st-chroot');
+  var stErr = document.getElementById('st-err');
+
+  var state = { mode: 'enginex', busy: false, timers: [] };
+
+  function clearTimers() {
+    while (state.timers.length) {
+      clearTimeout(state.timers.pop());
+    }
+  }
+
+  function later(fn, ms) {
+    var id = setTimeout(fn, ms);
+    state.timers.push(id);
+  }
+
+  function appendLog(text, cls) {
+    var div = document.createElement('div');
+    div.className = 'ln ' + (cls || 'info');
+    div.textContent = text;
+    logEl.appendChild(div);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function resetLog() {
+    logEl.textContent = '';
+  }
+
+  function faults() {
+    return {
+      oldFixdev: document.getElementById('flt-old-fixdev').checked,
+      dfbSoname: document.getElementById('flt-dfb-soname').checked,
+      busyDev: document.getElementById('flt-busy-dev').checked,
+      symlinks: document.getElementById('flt-symlinks').checked,
+      crlf: document.getElementById('flt-crlf').checked,
+      missingAsset: document.getElementById('flt-missing-asset').checked,
+      helper120: document.getElementById('flt-helper-120').checked,
+      rbpCrash: document.getElementById('flt-rbp-crash').checked
+    };
+  }
+
+  function el(tag, className, text) {
+    var n = document.createElement(tag);
+    if (className) n.className = className;
+    if (typeof text === 'string') n.textContent = text;
+    return n;
+  }
+
+  function renderStage() {
+    stageEl.textContent = '';
+    screenEl.className = 'emu-screen';
+    if (state.mode === 'enginex' || state.mode === 'fallback') {
+      if (state.mode === 'fallback') {
+        screenEl.classList.add('state-fallback');
+        badgeEl.className = 'emu-status-tag err';
+        badgeEl.textContent = 'FALLBACK -> ENGINE X';
+        footerRight.textContent = 'engine.service: restarted';
+      } else {
+        badgeEl.className = 'emu-status-tag ok';
+        badgeEl.textContent = 'ENGINE X';
+        footerRight.textContent = 'engine.service: active';
+      }
+      var logo = el('div', 'emu-logo', 'Engine ');
+      logo.appendChild(el('span', '', 'X'));
+      stageEl.appendChild(logo);
+
+      if (state.mode === 'fallback' && state.reason) {
+        var errNote = el('div', '', state.reason);
+        errNote.style.color = '#ffb4b4';
+        errNote.style.fontSize = '12.5px';
+        errNote.style.maxWidth = '420px';
+        stageEl.appendChild(errNote);
+      }
+
+      var tile = el('div', 'emu-tile');
+      tile.appendChild(el('div', 'emu-tile-title', 'Control Center · Dual Boot'));
+      tile.appendChild(el('div', 'emu-tile-sub', state.mode === 'fallback' ? 'EngineX przywrócony po błędzie launch.sh' : 'READY · DualBoot Engine Prime4'));
+      var btns = el('div', 'emu-btns');
+      var bRx3 = el('button', 'emu-btn primary', 'XDJ-RX3');
+      bRx3.type = 'button';
+      bRx3.disabled = state.busy;
+      bRx3.addEventListener('click', function () { startModel('rx3'); });
+      var bXz = el('button', 'emu-btn primary', 'XDJ-XZ');
+      bXz.type = 'button';
+      bXz.disabled = state.busy;
+      bXz.addEventListener('click', function () { startModel('xz'); });
+      var bStop = el('button', 'emu-btn', 'EngineX');
+      bStop.type = 'button';
+      bStop.disabled = true;
+      btns.appendChild(bRx3);
+      btns.appendChild(bXz);
+      btns.appendChild(bStop);
+      tile.appendChild(btns);
+      stageEl.appendChild(tile);
+      return;
+    }
+
+    if (state.mode === 'black') {
+      screenEl.classList.add('state-black');
+      badgeEl.className = 'emu-status-tag';
+      badgeEl.textContent = 'SWITCHING…';
+      footerRight.textContent = 'engine.service: stopped';
+      var bLogo = el('div', 'emu-logo', 'Engine ');
+      bLogo.appendChild(el('span', '', 'X'));
+      stageEl.appendChild(bLogo);
+      var sub = el('div', '', state.switchingLabel || 'Uruchamianie enginex-rkb.service…');
+      sub.style.color = '#8ca0b8';
+      sub.style.fontSize = '13px';
+      stageEl.appendChild(sub);
+      return;
+    }
+
+    if (state.mode === 'rx3' || state.mode === 'xz') {
+      var isXz = state.mode === 'xz';
+      screenEl.classList.add(isXz ? 'state-xz' : 'state-rx3');
+      badgeEl.className = 'emu-status-tag ok';
+      badgeEl.textContent = isXz ? 'XDJ-XZ ACTIVE' : 'XDJ-RX3 ACTIVE';
+      footerRight.textContent = 'enginex-rkb.service: active';
+      var title = el('div', 'emu-logo', isXz ? 'XDJ-XZ ' : 'XDJ-RX3 ');
+      title.appendChild(el('span', '', isXz ? 'v1.26' : 'v1.20'));
+      stageEl.appendChild(title);
+      var info = el('div', '', 'rbp działa · edb_streamd OK · DirectFB OK · usb-watch monitoruje ' + (isXz ? '/data/xz-run' : '/data/rbx3-run'));
+      info.style.color = '#a8f0d3';
+      info.style.fontSize = '13px';
+      stageEl.appendChild(info);
+      var ret = el('button', 'emu-btn', 'Return to Engine OS');
+      ret.type = 'button';
+      ret.addEventListener('click', stopToEngineX);
+      stageEl.appendChild(ret);
+    }
+  }
+
+  function triggerFallback(reason, logLines) {
+    for (var i = 0; i < logLines.length; i++) {
+      appendLog(logLines[i].t, logLines[i].c);
+    }
+    appendLog('[systemd] enginex-rkb.service exited with status=1/FAILURE -> restarting engine.service (FALLBACK)', 'err');
+    state.reason = reason;
+    stActive.textContent = '0';
+    stModel.textContent = '(wyczyszczony)';
+    stErr.textContent = reason;
+    later(function () {
+      state.mode = 'fallback';
+      state.busy = false;
+      renderStage();
+    }, 650);
+  }
+
+  function stopToEngineX() {
+    clearTimers();
+    appendLog('[dual-os-helper] POST /action {"action":"stop"} -> enginex-rkb-switch stop', 'info');
+    appendLog('[stop.sh] usb-watch stop, TERM rbp & edb_streamd, start edisksd.service', 'ok');
+    state.mode = 'enginex';
+    state.busy = false;
+    state.reason = '';
+    stModel.textContent = '(brak)';
+    stActive.textContent = '0';
+    stChroot.textContent = '—';
+    stErr.textContent = '(brak)';
+    renderStage();
+  }
+
+  function startModel(model) {
+    clearTimers();
+    resetLog();
+    var f = faults();
+    var chroot = model === 'xz' ? '/data/xz-run' : '/data/rbx3-run';
+    var modelLabel = model === 'xz' ? 'XDJ-XZ' : 'XDJ-RX3';
+    state.busy = true;
+    state.reason = '';
+    state.switchingLabel = 'Zatrzymywanie engine.service · start ' + modelLabel + '…';
+    state.mode = 'black';
+    stModel.textContent = model;
+    stActive.textContent = '0';
+    stChroot.textContent = chroot;
+    stErr.textContent = '(brak)';
+    footerLeft.textContent = 'Mod: dual-os-switch ' + (f.helper120 ? '1.2.0' : '1.1.0') + ' (127.0.0.1:17847)';
+    renderStage();
+
+    appendLog('[ControlCenter] POST http://127.0.0.1:17847/action {"action":"start","model":"' + model + '"}', 'info');
+
+    if (f.helper120) {
+      later(function () {
+        triggerFallback(
+          'Regresja stateDir() w dual-os-switch 1.2.0 (EvalSymlinks na brakującym katalogu)',
+          [{ t: '[dual-os-helper 1.2.0] WARN: EvalSymlinks("/data/enginex/mods-state") -> "" (nieistniejący katalog)', c: 'err' }]
+        );
+      }, 450);
+      return;
+    }
+
+    appendLog('[dual-os-helper] validateRegularExec(/data/enginex/rkb, "launch.sh") -> OK (0:0, 0755, nie symlink)', 'ok');
+    appendLog('[dual-os-helper] zapisano /run/enginex/rkb-model = "' + model + '"', 'ok');
+    appendLog('[systemd] stopping engine.service; starting enginex-rkb.service (czarne logo Engine X)', 'warn');
+
+    later(function () {
+      if (f.crlf) {
+        triggerFallback(
+          'CRLF (\\r\\n) w /data/enginex/rkb/launch.sh (tryb tekstowy WinSCP)',
+          [{ t: '[systemd] exec /data/enginex/rkb/launch.sh: /bin/sh^M: bad interpreter (exit 127)', c: 'err' }]
+        );
+        return;
+      }
+      appendLog('[dualboot-enginex] starting launch.sh (managed=1, model=' + model + ', device=JC11, chroot=' + chroot + ')', 'info');
+
+      if (f.missingAsset) {
+        triggerFallback(
+          'Brak wymaganego pliku w /data/enginex/rkb/assets/',
+          [{ t: '[dualboot-enginex] ERROR: missing required runtime asset: /data/enginex/rkb/assets/libdirectfb_fbdev-rot16.so', c: 'err' }]
+        );
+        return;
+      }
+      appendLog('[dualboot-enginex] assets verified (rbp-audio-' + model + ', shimy .so, libdirectfb_fbdev-rot16)', 'ok');
+
+      later(function () {
+        if (f.busyDev) {
+          triggerFallback(
+            'Zajęty mountpoint ' + chroot + '/dev — fix-dev.sh przerwał bezpiecznie bez rm -rf',
+            [{ t: '[fix-dev.sh] ERROR: ' + chroot + '/dev is still mounted; refusing to remove active mountpoint', c: 'err' }]
+          );
+          return;
+        }
+        if (f.oldFixdev && model === 'xz') {
+          triggerFallback(
+            'Stary fix-dev.sh zignorował /data/xz-run i zamontował tylko /data/rbx3-run',
+            [
+              { t: '[fix-dev.sh] WARN: ignoruję $1 (' + chroot + '), montuję na sztywno /data/rbx3-run', c: 'warn' },
+              { t: '[rbp-p.log] ERROR: cannot open /dev/fb0 or /dev/subucom_spi3.0 (No such file or directory)', c: 'err' },
+              { t: '[dualboot-enginex] ERROR: rbp exited with code=1 (systemd will restore EngineX OS)', c: 'err' }
+            ]
+          );
+          return;
+        }
+        appendLog('[fix-dev.sh] bind-mount /dev,/proc,/sys,/tmp + FIFO + resolv.conf -> ' + chroot + ' OK', 'ok');
+        appendLog('[dualboot-enginex] edb_streamd running (pid=2144)', 'ok');
+
+        later(function () {
+          if (f.symlinks) {
+            triggerFallback(
+              'Utracone symlinki bibliotek w ' + chroot + ' po kopiowaniu przez WinSCP',
+              [
+                { t: '[rbp-p.log] /root/pdj/rbp: error while loading shared libraries: libdirectfb-1.4.so.' + (model === 'xz' ? '0' : '6') + ': cannot open shared object file', c: 'err' },
+                { t: '[dualboot-enginex] ERROR: rbp exited with code=127 (systemd will restore EngineX OS)', c: 'err' }
+              ]
+            );
+            return;
+          }
+          if (f.dfbSoname && model === 'xz') {
+            triggerFallback(
+              'Niezgodny SONAME DirectFB w XDJ-XZ (moduł wymaga .so.6 zamiast .so.0)',
+              [
+                { t: '[rbp-p.log] DirectFB/core/system: dlopen(libdirectfb_fbdev.so): libdirectfb-1.4.so.6: cannot open shared object file', c: 'err' },
+                { t: '[dualboot-enginex] ERROR: rbp exited with code=1 (systemd will restore EngineX OS)', c: 'err' }
+              ]
+            );
+            return;
+          }
+          if (f.rbpCrash) {
+            triggerFallback(
+              'Wczesny crash procesu rbp (ALSA / fb0 / SIGSEGV) przed otwarciem udev_usb1',
+              [
+                { t: '[dualboot-enginex] ERROR: rbp exited during startup before opening udev_usb1', c: 'err' },
+                { t: '[rbp-p.log] Fatal: ALSA device busy or SIGSEGV (exit code=139)', c: 'err' }
+              ]
+            );
+            return;
+          }
+          appendLog('[dualboot-enginex] rbp alive (pid=2188); usb-watch started for chroot=' + chroot, 'ok');
+          state.mode = model;
+          state.busy = false;
+          stActive.textContent = '1';
+          stErr.textContent = '(brak)';
+          renderStage();
+        }, 600);
+      }, 550);
+    }, 500);
+  }
+
+  function applyPreset(name) {
+    var ids = ['flt-old-fixdev', 'flt-dfb-soname', 'flt-busy-dev', 'flt-symlinks', 'flt-crlf', 'flt-missing-asset', 'flt-helper-120', 'flt-rbp-crash'];
+    ids.forEach(function (id) { document.getElementById(id).checked = false; });
+    if (name === 'xz-fallback') {
+      document.getElementById('flt-old-fixdev').checked = true;
+      startModel('xz');
+    } else if (name === 'dfb-fallback') {
+      document.getElementById('flt-dfb-soname').checked = true;
+      startModel('xz');
+    } else if (name === 'clean') {
+      startModel('rx3');
+    } else {
+      stopToEngineX();
+    }
+  }
+
+  document.getElementById('preset-clean').addEventListener('click', function () { applyPreset('clean'); });
+  document.getElementById('preset-xz-fallback').addEventListener('click', function () { applyPreset('xz-fallback'); });
+  document.getElementById('preset-dfb-fallback').addEventListener('click', function () { applyPreset('dfb-fallback'); });
+  document.getElementById('preset-reset').addEventListener('click', function () { applyPreset('reset'); });
+
+  document.getElementById('btn-copy-ssh').addEventListener('click', function () {
+    var cmd = document.getElementById('ssh-cmd').textContent;
+    var status = document.getElementById('copy-status');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(cmd).then(function () {
+        status.textContent = 'Skopiowano polecenie SSH.';
+      }, function () {
+        status.textContent = 'Zaznacz i skopiuj ręcznie z ramki powyżej.';
+      });
+    } else {
+      status.textContent = 'Zaznacz i skopiuj ręcznie z ramki powyżej.';
+    }
+  });
+
+  var rules = [
+    { re: /missing required runtime asset/i, cls: 'err', title: 'Brak wymaganego pliku w /data/enginex/rkb/assets/', fix: 'Uzupełnij brakujące binarki (rbp-audio-rx3/xz, knobshim2.so, audioshim.so, fbshim-tsc.so, libdirectfb_fbdev-rot16.so) i uruchom sh /data/fix-on-deck.sh.' },
+    { re: /OLD_FIXDEV|fix-dev\.sh.*rbx3-run/i, cls: 'err', title: 'Stary fix-dev.sh (ignoruje XDJ-XZ)', fix: 'Wgraj zaktualizowany scripts/device/fix-dev.sh do /data/enginex/rkb/assets/fix-dev.sh (chmod 0755).' },
+    { re: /refusing to remove active mountpoint|target is busy/i, cls: 'err', title: 'Zajęty katalog /dev w chroocie', fix: 'Uruchom konsolę ponownie lub zabij wiszące procesy rbp/edb_streamd i odmontuj ręcznie: umount -l /data/xz-run/dev /data/rbx3-run/dev.' },
+    { re: /libdirectfb-1\.4\.so\.(0|6)|DirectFB.*(dlopen|not found|failed)/i, cls: 'err', title: 'Niezgodny SONAME DirectFB między RX3 i XZ', fix: 'Przebuduj builderem (tworzy warianty libdirectfb_fbdev-rot16-rx3.so i -xz.so) i skopiuj oba do /data/enginex/rkb/assets/.' },
+    { re: /error while loading shared libraries|No such file or directory.*ld-linux/i, cls: 'err', title: 'Brakujące symlinki bibliotek lub ld-linux.so.3', fix: 'Upewnij się, że kopiowałeś w trybie BINARNY i uruchom ponownie sh /data/fix-on-deck.sh.' },
+    { re: /\^M|bad interpreter|syntax error.*unexpected/i, cls: 'err', title: 'Błędne znaki końca linii CRLF (Windows)', fix: 'Przekonwertuj skrypty na LF: tr -d "\\r" < launch.sh > launch.sh.tmp && mv launch.sh.tmp launch.sh && chmod 0755 launch.sh.' },
+    { re: /must be owned by root|must not be group- or world-writable|not a symlink/i, cls: 'err', title: 'Naruszenie kontraktu uprawnień dual-os-helper', fix: 'Uruchom: chown -R 0:0 /data/enginex/rkb && chmod 0755 /data/enginex/rkb /data/enginex/rkb/launch.sh /data/enginex/rkb/stop.sh.' },
+    { re: /SIGSEGV|exited with code=139|exited during startup/i, cls: 'warn', title: 'Wczesny crash procesu rbp', fix: 'Sprawdź końcówkę /data/rbp-p.log i /tmp/audioshim.log — najczęstsza przyczyna to zajęte ALSA/fb0 lub brak węzłów /dev.' }
+  ];
+
+  function analyzeLogs() {
+    var box = document.getElementById('log-findings');
+    box.textContent = '';
+    var text = document.getElementById('log-input').value.trim();
+    if (!text) {
+      box.appendChild(el('div', 'emu-finding warn', 'Wklej najpierw wynik polecenia SSH, aby rozpocząć analizę.'));
+      return;
+    }
+    var hits = rules.filter(function (r) { return r.re.test(text); });
+    if (!hits.length) {
+      box.appendChild(el('div', 'emu-finding warn', 'Nie rozpoznano znanej sygnatury błędu. Sprawdź dokładnie sekcje LAUNCH_LOG, RBP_LOG oraz JOURNAL — poszukaj pierwszej linii z ERROR, FAIL lub code=.'));
+      return;
+    }
+    hits.forEach(function (h) {
+      var card = el('div', 'emu-finding ' + h.cls);
+      var strong = el('strong', '', h.title);
+      card.appendChild(strong);
+      card.appendChild(el('div', '', 'Naprawa: ' + h.fix));
+      box.appendChild(card);
+    });
+  }
+
+  document.getElementById('btn-analyze').addEventListener('click', analyzeLogs);
+  document.getElementById('btn-load-sample').addEventListener('click', function () {
+    document.getElementById('log-input').value =
+      '=== FIXDEV ===\nOLD_FIXDEV\n' +
+      '=== RBP_LOG ===\nDirectFB/core/system: dlopen(libdirectfb_fbdev.so): libdirectfb-1.4.so.6: cannot open shared object file\n' +
+      '=== LAUNCH_LOG ===\n[dualboot-enginex] ERROR: rbp exited with code=1 (systemd will restore EngineX OS)';
+    analyzeLogs();
+  });
+  document.getElementById('btn-clear-log').addEventListener('click', function () {
+    document.getElementById('log-input').value = '';
+    document.getElementById('log-findings').textContent = '';
+  });
+
+  renderStage();
+})();
+</script>
 </body>
 </html>
