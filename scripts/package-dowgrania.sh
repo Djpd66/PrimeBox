@@ -196,6 +196,15 @@ if command -v readelf >/dev/null 2>&1 && [ -f "$RKB/assets/libdirectfb_fbdev-rot
     log "DirectFB NEEDED (generic): $(readelf -d "$RKB/assets/libdirectfb_fbdev-rot16.so" 2>/dev/null | awk '/NEEDED/ && /directfb|direct|fusion/ {print $NF}' | tr '\n' ' ')"
 fi
 
+if command -v nm >/dev/null 2>&1 && [ -d "$RKB/assets" ]; then
+    for so in "$RKB/assets"/*.so; do
+        [ -f "$so" ] || continue
+        if nm -u -D "$so" 2>/dev/null | grep -q '__isoc23_'; then
+            warn "NIEZGODNY glibc: $so wymaga symbolu __isoc23_* (brak w glibc 2.13) — przebuduj shimy!"
+        fi
+    done
+fi
+
 if command -v enginex-rkb-switch >/dev/null 2>&1; then
     enginex-rkb-switch validate || warn "enginex-rkb-switch validate zglosil blad"
 fi

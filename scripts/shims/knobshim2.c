@@ -60,6 +60,7 @@
 #include <stdarg.h>
 #include <sound/asequencer.h>
 #include "dualboot_mixer.h"
+#include "glibc213_compat.h"
 
 /* ---- real syscalls (bypass libc interposition) ---- */
 static int real_open(const char *p, int flags)
@@ -465,13 +466,13 @@ static void detect_device_profile(void)
           g_mixer_rch[1] = 1;
           const char *m1 = getenv("PRIME4_MIXER_CH1");
           const char *m2 = getenv("PRIME4_MIXER_CH2");
-          if (m1) g_mixer_rch[0] = atoi(m1) & 3;
-          if (m2) g_mixer_rch[1] = atoi(m2) & 3;
-          g_enable_led = getenv("PRIME4_LED") ? atoi(getenv("PRIME4_LED")) : 1;
-          g_enable_oled = getenv("PRIME4_OLED") ? atoi(getenv("PRIME4_OLED")) : 1;
-          g_enable_mixer_sysex = getenv("PRIME4_MIXER_SYSEX") ? atoi(getenv("PRIME4_MIXER_SYSEX")) : 1;
+          if (m1) g_mixer_rch[0] = db_atoi(m1) & 3;
+          if (m2) g_mixer_rch[1] = db_atoi(m2) & 3;
+          g_enable_led = getenv("PRIME4_LED") ? db_atoi(getenv("PRIME4_LED")) : 1;
+          g_enable_oled = getenv("PRIME4_OLED") ? db_atoi(getenv("PRIME4_OLED")) : 1;
+          g_enable_mixer_sysex = getenv("PRIME4_MIXER_SYSEX") ? db_atoi(getenv("PRIME4_MIXER_SYSEX")) : 1;
           if (getenv("PRIME4_OLED_IDLE_S"))
-               g_oled_idle_s = atoi(getenv("PRIME4_OLED_IDLE_S"));
+               g_oled_idle_s = db_atoi(getenv("PRIME4_OLED_IDLE_S"));
           if (g_oled_idle_s < 0) g_oled_idle_s = 0;
      } else {
           g_deck_rch[0] = 2;
@@ -1854,18 +1855,18 @@ static void *midi_thread(void *arg)
      init_shared_mixer();
 
      s = getenv("KNOB_SCALE");
-     if (s) knob_scale = atoi(s);
+     if (s) knob_scale = db_atoi(s);
      if (knob_scale < 1) knob_scale = 1;
      s = getenv("JOG_SCALE");
-     if (s) jog_scale = atoi(s);
+     if (s) jog_scale = db_atoi(s);
      if (jog_scale < 1) jog_scale = 1;
      jog_ppr = (g_profile == PROF_PRIME4) ? 512 : 128;
      s = getenv("JOG_PPR");
-     if (s) jog_ppr = atoi(s);
+     if (s) jog_ppr = db_atoi(s);
      if (jog_ppr < 1) jog_ppr = 1;
      jog_rev = getenv("JOG_REV") != NULL;
      s = getenv("JOG_IDLE_MS");
-     if (s) jog_idle_ms = atoi(s);
+     if (s) jog_idle_ms = db_atoi(s);
      if (jog_idle_ms < 10) jog_idle_ms = 10;
      jog_verbose = getenv("JOG_VERBOSE") != NULL;
      tempo_verbose = getenv("TEMPO_VERBOSE") != NULL;

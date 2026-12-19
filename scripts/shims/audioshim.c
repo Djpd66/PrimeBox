@@ -12,6 +12,7 @@
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include "dualboot_mixer.h"
+#include "glibc213_compat.h"
 
 /* Enforce GLIBC_2.4 versioning for libdl on glibc 2.13 */
 __asm__(".symver dlsym, dlsym@GLIBC_2.4");
@@ -159,14 +160,14 @@ static void discover_alsa_device(void)
     g_config_read = 1;
 
     const char *env_master = getenv("AUDIOSHIM_MASTER_CH");
-    if (env_master && *env_master) g_master_ch = atoi(env_master);
+    if (env_master && *env_master) g_master_ch = db_atoi(env_master);
 
     const char *env_hp = getenv("AUDIOSHIM_HP_CH");
-    if (env_hp && *env_hp) g_hp_ch = atoi(env_hp);
+    if (env_hp && *env_hp) g_hp_ch = db_atoi(env_hp);
 
     const char *env_mix = getenv("AUDIOSHIM_MIX_DECKS");
     if (env_mix && *env_mix && strcasecmp(env_mix, "auto") != 0) {
-        g_mix_decks = (atoi(env_mix) != 0);
+        g_mix_decks = (db_atoi(env_mix) != 0);
     } else {
         const char *m = getenv("DUALBOOT_MODEL");
         g_mix_decks = (m && strcasecmp(m, "xz") == 0) ? 1 : 0;
@@ -177,7 +178,7 @@ static void discover_alsa_device(void)
         snprintf(g_alsa_dev, sizeof(g_alsa_dev), "%s", env_dev);
         const char *colon = strchr(env_dev, ':');
         if (colon && isdigit((unsigned char)colon[1]))
-            g_card_idx = atoi(colon + 1);
+            g_card_idx = db_atoi(colon + 1);
         alog("audioshim: using AUDIOSHIM_DEV='%s' (card=%d, master=%d, hp=%d)\n",
              g_alsa_dev, g_card_idx, g_master_ch, g_hp_ch);
         return;
@@ -199,7 +200,7 @@ static void discover_alsa_device(void)
         while (*p == ' ' || *p == '\t') p++;
         if (!isdigit((unsigned char)*p)) continue;
 
-        int card = atoi(p);
+        int card = db_atoi(p);
         int score = 10;
 
         /* Skip virtual/HDMI/loopback outputs */
@@ -441,8 +442,8 @@ int snd_pcm_hw_params_set_channels(snd_pcm_t *pcm, snd_pcm_hw_params_t *params, 
         unsigned int candidates[5] = { 4, 8, 10, 6, 2 };
         int count = 5;
         const char *env_ch = getenv("AUDIOSHIM_CHANS");
-        if (env_ch && atoi(env_ch) > 0) {
-            unsigned int c = (unsigned int)atoi(env_ch);
+        if (env_ch && db_atoi(env_ch) > 0) {
+            unsigned int c = (unsigned int)db_atoi(env_ch);
             if (c <= MAX_HW_CHANS) {
                 candidates[0] = c;
                 candidates[1] = 4;
@@ -471,8 +472,8 @@ int snd_pcm_hw_params_set_rate_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *params,
     init_real_alsa();
     unsigned int req = val ? *val : 44100;
     const char *env_rate = getenv("AUDIOSHIM_RATE");
-    if (env_rate && atoi(env_rate) > 0)
-        req = (unsigned int)atoi(env_rate);
+    if (env_rate && db_atoi(env_rate) > 0)
+        req = (unsigned int)db_atoi(env_rate);
     else if (req == 0)
         req = 44100;
 

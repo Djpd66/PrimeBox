@@ -491,13 +491,19 @@ if [ -n "$SHIM_SYSROOT" ]; then
   make -s -C "$REPO_ROOT/scripts/shims" clean
   make -s -C "$REPO_ROOT/scripts/shims" all check RX3="$SHIM_SYSROOT"
 
-  # Fail if any GLIBC > 2.7 sneaks in
+  # Fail if any GLIBC > 2.7, __isoc23_/_time64, or hard-float tag sneaks in
   for f in knobshim2.so audioshim.so fbshim-tsc.so gpioshim.so tscshim.so crashcatch.so; do
     BAD_VER=$(arm-linux-gnueabi-objdump -T "$REPO_ROOT/scripts/shims/$f" 2>/dev/null \
       | grep -oE 'GLIBC_[0-9]+\.[0-9]+' \
-      | awk -F_ '$2+0 > 2.7 {print}' || true)
+      | awk -F_ '{split($2,v,"."); if (v[1]+0>2 || (v[1]+0==2 && v[2]+0>7)) print}' | sort -u || true)
     if [ -n "$BAD_VER" ]; then
       err "$f references unsupported GLIBC > 2.7 symbols: $BAD_VER"
+      exit 1
+    fi
+    BAD_SYM=$(arm-linux-gnueabi-nm -u -D "$REPO_ROOT/scripts/shims/$f" 2>/dev/null \
+      | grep -E '__isoc23_|_time64' || true)
+    if [ -n "$BAD_SYM" ]; then
+      err "$f references unsupported glibc 2.38+/time64 symbols (incompatible with glibc 2.13 chroot): $BAD_SYM"
       exit 1
     fi
     if arm-linux-gnueabi-readelf -A "$REPO_ROOT/scripts/shims/$f" 2>/dev/null | grep -qi 'Tag_ABI_VFP_args'; then
@@ -574,6 +580,48 @@ unsigned long __fdelt_chk(unsigned long d)
 {
     return d / (8 * sizeof(unsigned long));
 }
+
+/* Forward glibc 2.38+ C23 redirections (Ubuntu 24.04+) to classic glibc 2.4 symbols
+ * present in Pioneer's glibc 2.13 chroot. Kept hidden so they never pollute LD_PRELOAD. */
+extern long int __classic_strtol(const char *, char **, int) __asm__("strtol");
+extern unsigned long int __classic_strtoul(const char *, char **, int) __asm__("strtoul");
+extern long long int __classic_strtoll(const char *, char **, int) __asm__("strtoll");
+extern unsigned long long int __classic_strtoull(const char *, char **, int) __asm__("strtoull");
+extern int __classic_vsscanf(const char *, const char *, __builtin_va_list) __asm__("vsscanf");
+
+__attribute__((visibility("hidden")))
+long int __isoc23_strtol(const char *nptr, char **endptr, int base)
+{
+    return __classic_strtol(nptr, endptr, base);
+}
+
+__attribute__((visibility("hidden")))
+unsigned long int __isoc23_strtoul(const char *nptr, char **endptr, int base)
+{
+    return __classic_strtoul(nptr, endptr, base);
+}
+
+__attribute__((visibility("hidden")))
+long long int __isoc23_strtoll(const char *nptr, char **endptr, int base)
+{
+    return __classic_strtoll(nptr, endptr, base);
+}
+
+__attribute__((visibility("hidden")))
+unsigned long long int __isoc23_strtoull(const char *nptr, char **endptr, int base)
+{
+    return __classic_strtoull(nptr, endptr, base);
+}
+
+__attribute__((visibility("hidden")))
+int __isoc23_sscanf(const char *str, const char *fmt, ...)
+{
+    __builtin_va_list ap;
+    __builtin_va_start(ap, fmt);
+    int r = __classic_vsscanf(str, fmt, ap);
+    __builtin_va_end(ap);
+    return r;
+}
 CEOF
       fi
 
@@ -634,12 +682,18 @@ CEOF
     fi
     BAD_DFB_GLIBC=$(arm-linux-gnueabi-objdump -T "$DFB_SO_OUT" 2>/dev/null \
       | grep -oE 'GLIBC_[0-9]+\.[0-9]+' \
-      | awk -F_ '$2+0 > 2.7 {print}' || true)
+      | awk -F_ '{split($2,v,"."); if (v[1]+0>2 || (v[1]+0==2 && v[2]+0>7)) print}' | sort -u || true)
     if [ -n "$BAD_DFB_GLIBC" ]; then
       err "$DFB_SO_OUT references unsupported GLIBC > 2.7 symbols: $BAD_DFB_GLIBC"
       exit 1
     fi
-    log "Built DirectFB module: $DFB_SO_OUT (GLIBC <= 2.7 verified)"
+    BAD_DFB_SYM=$(arm-linux-gnueabi-nm -u -D "$DFB_SO_OUT" 2>/dev/null \
+      | grep -E '__isoc23_|_time64' || true)
+    if [ -n "$BAD_DFB_SYM" ]; then
+      err "$DFB_SO_OUT references unsupported glibc 2.38+/time64 symbols: $BAD_DFB_SYM"
+      exit 1
+    fi
+    log "Built DirectFB module: $DFB_SO_OUT (GLIBC <= 2.7 & no __isoc23_ verified)"
     # Produce per-model SONAME-patched copies when RX3/XZ sysroots use .so.0 vs .so.6
     for pair in "rx3:$RX3_ROOTFS" "xz:$XZ_ROOTFS"; do
       m_id="${pair%%:*}"

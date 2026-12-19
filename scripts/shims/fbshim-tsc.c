@@ -45,6 +45,7 @@
 #include <sys/time.h>
 #include <stdint.h>
 #include <poll.h>
+#include "glibc213_compat.h"
 
 #ifndef FBIOGET_VSCREENINFO
 #define FBIOGET_VSCREENINFO 0x4600
@@ -215,7 +216,7 @@ static int parse_rot_str(const char *s)
     if (strcmp(s, "right") == 0 || strcmp(s, "270") == 0) return 270;
     if (strcmp(s, "180") == 0) return 180;
     if (strcmp(s, "off") == 0 || strcmp(s, "none") == 0 || strcmp(s, "0") == 0) return 0;
-    return atoi(s);
+    return db_atoi(s);
 }
 
 static int read_dt_u32_be(const char *path, int *out)
@@ -237,7 +238,7 @@ static int env_int_default(const char *name, int defval)
 {
     const char *v = getenv(name);
     if (!v || !*v) return defval;
-    int parsed = atoi(v);
+    int parsed = db_atoi(v);
     return parsed > 0 ? parsed : defval;
 }
 
@@ -263,8 +264,8 @@ static void init_model_fb_geom(void)
 
     const char *ew = getenv("FB_LOGICAL_W");
     const char *eh = getenv("FB_LOGICAL_H");
-    if (ew && atoi(ew) > 0) g_log_w = atoi(ew);
-    if (eh && atoi(eh) > 0) g_log_h = atoi(eh);
+    if (ew && db_atoi(ew) > 0) g_log_w = db_atoi(ew);
+    if (eh && db_atoi(eh) > 0) g_log_h = db_atoi(eh);
 
     const char *sc = getenv("DFB_SCALE_MODE");
     if (sc && strcmp(sc, "fill") == 0)
@@ -305,13 +306,13 @@ static void init_touch_geometry(void)
     g_touch_rot = ((rot % 360) + 360) % 360;
 
     const char *env_swap = getenv("TOUCH_SWAP_XY");
-    if (env_swap && atoi(env_swap)) g_touch_swap_xy = 1;
+    if (env_swap && db_atoi(env_swap)) g_touch_swap_xy = 1;
     const char *env_ix = getenv("TOUCH_INVERT_X");
-    if (env_ix && atoi(env_ix)) g_touch_inv_x = 1;
+    if (env_ix && db_atoi(env_ix)) g_touch_inv_x = 1;
     const char *env_iy = getenv("TOUCH_INVERT_Y");
-    if (env_iy && atoi(env_iy)) g_touch_inv_y = 1;
+    if (env_iy && db_atoi(env_iy)) g_touch_inv_y = 1;
     const char *env_vb = getenv("TOUCH_VERBOSE");
-    if (env_vb && atoi(env_vb)) g_touch_verbose = 1;
+    if (env_vb && db_atoi(env_vb)) g_touch_verbose = 1;
 
     g_xz_ak_minx   = env_int_default("TOUCH_CALIB_MIN_X", g_xz_ak_minx);
     g_xz_ak_spanx  = env_int_default("TOUCH_CALIB_SPAN_X", g_xz_ak_spanx);
@@ -416,8 +417,8 @@ static int probe_evdev_node(const char *path, int *score_out,
 
     const char *ex = getenv("TOUCH_MAX_X");
     const char *ey = getenv("TOUCH_MAX_Y");
-    if (ex && atoi(ex) > 0) { xmin = 0; xmax = atoi(ex) - 1; }
-    if (ey && atoi(ey) > 0) { ymin = 0; ymax = atoi(ey) - 1; }
+    if (ex && db_atoi(ex) > 0) { xmin = 0; xmax = db_atoi(ex) - 1; }
+    if (ey && db_atoi(ey) > 0) { ymin = 0; ymax = db_atoi(ey) - 1; }
 
     if (score_out) *score_out = score;
     if (xmin_out) *xmin_out = xmin;
