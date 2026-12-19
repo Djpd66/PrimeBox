@@ -1152,10 +1152,7 @@ static int tempo_verbose = 0;
 
 static unsigned long long now_ms(void)
 {
-     struct timespec ts;
-     clock_gettime(CLOCK_MONOTONIC, &ts);
-     return (unsigned long long)ts.tv_sec * 1000ULL +
-            (unsigned long long)ts.tv_nsec / 1000000ULL;
+     return db_monotonic_ms();
 }
 
 static int shift_down = 0;

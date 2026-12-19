@@ -199,8 +199,8 @@ fi
 if command -v nm >/dev/null 2>&1 && [ -d "$RKB/assets" ]; then
     for so in "$RKB/assets"/*.so; do
         [ -f "$so" ] || continue
-        if nm -u -D "$so" 2>/dev/null | grep -q '__isoc23_'; then
-            warn "NIEZGODNY glibc: $so wymaga symbolu __isoc23_* (brak w glibc 2.13) — przebuduj shimy!"
+        if nm -u -D "$so" 2>/dev/null | grep -qE '__isoc23_|_time64|__clock_.*64|__gettimeofday64|__nanosleep64'; then
+            warn "NIEZGODNY glibc: $so wymaga symbolu glibc 2.34+/t64/__isoc23_ (brak w glibc 2.13) — przebuduj shimy!"
         fi
     done
 fi

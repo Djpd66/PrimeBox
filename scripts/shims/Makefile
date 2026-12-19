@@ -19,6 +19,7 @@ RX3LIB  := $(RX3)/lib
 RX3ULIB := $(RX3)/usr/lib
 
 CFLAGS  := -O2 -march=armv5t -mfloat-abi=soft -fno-stack-protector -fPIC \
+           -U_TIME_BITS -U_FILE_OFFSET_BITS \
            -Wall -Wextra -Wno-unused-parameter
 LDFLAGS := -L$(RX3LIB) -L$(RX3ULIB) -Wl,-rpath-link,$(RX3LIB):$(RX3ULIB)
 
@@ -59,7 +60,7 @@ seqinject2: seqinject2.c
 udplog: udplog.c
 	$(CC) -O2 -march=armv5t -mfloat-abi=soft -static -o $@ $<
 
-# Fail the build if any GLIBC version above 2.7, __isoc23_/_time64 symbol, or hard-float tag sneaks in.
+# Fail the build if any GLIBC version above 2.7, __isoc23_/time64 symbol, or hard-float tag sneaks in.
 check: $(SHARED)
 	@echo "== GLIBC symbol versions =="
 	@rc=0; for f in $(SHARED); do \
@@ -67,8 +68,8 @@ check: $(SHARED)
 	  $(CROSS)objdump -T $$f 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -u; \
 	  bad_v=$$($(CROSS)objdump -T $$f 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | awk -F_ '{split($$2,v,"."); if (v[1]+0>2 || (v[1]+0==2 && v[2]+0>7)) print}' | sort -u); \
 	  if [ -n "$$bad_v" ]; then echo "  !! UNSUPPORTED GLIBC > 2.7: $$bad_v"; rc=1; fi; \
-	  bad_s=$$($(CROSS)nm -u -D $$f 2>/dev/null | grep -E '__isoc23_|_time64' || true); \
-	  if [ -n "$$bad_s" ]; then echo "  !! UNSUPPORTED glibc 2.38+/time64 SYMBOL: $$bad_s"; rc=1; fi; \
+	  bad_s=$$($(CROSS)nm -u -D $$f 2>/dev/null | grep -E '__isoc23_|_time64|__clock_.*64|__gettimeofday64|__nanosleep64|__select64|__pselect64|__ppoll64|__time64' || true); \
+	  if [ -n "$$bad_s" ]; then echo "  !! UNSUPPORTED glibc 2.34+/2.38+/time64 SYMBOL: $$bad_s"; rc=1; fi; \
 	  $(CROSS)readelf -A $$f | grep -i 'Tag_ABI_VFP_args' && { echo "  !! HARD-FLOAT"; rc=1; } || true; \
 	done; exit $$rc
 

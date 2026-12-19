@@ -957,7 +957,7 @@ ssh root@&lt;IP_KONSOLI&gt; 'sh /data/fix-on-deck.sh'</pre>
   });
 
   var rules = [
-    { re: /__isoc23_|undefined symbol:\s*__isoc23_/i, cls: 'err', title: 'Niezgodność glibc 2.38+ (Ubuntu 24.04) z glibc 2.13 w chroocie', fix: 'Zaktualizuj scripts/shims/ (glibc213_compat.h, knobshim2.c, audioshim.c, fbshim-tsc.c, Makefile) oraz scripts/build-dualboot-prime4.sh i przebuduj shimy na VPS (make clean && all check lub ./install.sh), po czym podmień pliki .so w /data/enginex/rkb/assets/.' },
+    { re: /__isoc23_|__clock_.*64|__nanosleep64|__gettimeofday64|_time64|undefined symbol:\s*__(isoc23|clock_)/i, cls: 'err', title: 'Niezgodność glibc 2.34+/t64 (Ubuntu 24.04) z glibc 2.13 w chroocie', fix: 'Zaktualizuj scripts/shims/ (glibc213_compat.h, knobshim2.c, audioshim.c, fbshim-tsc.c, Makefile) oraz scripts/build-dualboot-prime4.sh i przebuduj shimy na VPS (make clean && all check lub ./install.sh), po czym podmień pliki .so w /data/enginex/rkb/assets/.' },
     { re: /missing required runtime asset/i, cls: 'err', title: 'Brak wymaganego pliku w /data/enginex/rkb/assets/', fix: 'Uzupełnij brakujące binarki (rbp-audio-rx3/xz, knobshim2.so, audioshim.so, fbshim-tsc.so, libdirectfb_fbdev-rot16.so) i uruchom sh /data/fix-on-deck.sh.' },
     { re: /OLD_FIXDEV|fix-dev\.sh.*rbx3-run/i, cls: 'err', title: 'Stary fix-dev.sh (ignoruje XDJ-XZ)', fix: 'Wgraj zaktualizowany scripts/device/fix-dev.sh do /data/enginex/rkb/assets/fix-dev.sh (chmod 0755).' },
     { re: /refusing to remove active mountpoint|target is busy/i, cls: 'err', title: 'Zajęty katalog /dev w chroocie', fix: 'Uruchom konsolę ponownie lub zabij wiszące procesy rbp/edb_streamd i odmontuj ręcznie: umount -l /data/xz-run/dev /data/rbx3-run/dev.' },

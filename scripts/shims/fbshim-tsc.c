@@ -982,17 +982,14 @@ int ioctl(int fd, unsigned long request, ...)
     case FBIOPUT_VSCREENINFO:
         return 0;
     case FBIOPAN_DISPLAY: {
-        static struct timespec last_pan;
-        struct timespec now;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        if (last_pan.tv_sec > 0) {
-            long elapsed_ns = (now.tv_sec - last_pan.tv_sec) * 1000000000L + (now.tv_nsec - last_pan.tv_nsec);
-            if (elapsed_ns > 0 && elapsed_ns < 16666666L) {
-                struct timespec req = { 0, 16666666L - elapsed_ns };
-                nanosleep(&req, NULL);
-            }
+        static unsigned long long last_pan_ns;
+        unsigned long long now_ns = db_monotonic_ns();
+        if (last_pan_ns > 0 && now_ns > last_pan_ns) {
+            unsigned long long elapsed_ns = now_ns - last_pan_ns;
+            if (elapsed_ns < 16666666ULL)
+                db_sleep_ns((long)(16666666ULL - elapsed_ns));
         }
-        clock_gettime(CLOCK_MONOTONIC, &last_pan);
+        last_pan_ns = db_monotonic_ns();
         return real_ioctl(fd, request, arg);
     }
     default:

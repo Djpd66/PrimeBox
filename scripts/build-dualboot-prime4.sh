@@ -503,9 +503,9 @@ if [ -n "$SHIM_SYSROOT" ]; then
       exit 1
     fi
     BAD_SYM=$(arm-linux-gnueabi-nm -u -D "$REPO_ROOT/scripts/shims/$f" 2>/dev/null \
-      | grep -E '__isoc23_|_time64' || true)
+      | grep -E '__isoc23_|_time64|__clock_.*64|__gettimeofday64|__nanosleep64|__select64|__pselect64|__ppoll64|__time64' || true)
     if [ -n "$BAD_SYM" ]; then
-      err "$f references unsupported glibc 2.38+/time64 symbols (incompatible with glibc 2.13 chroot): $BAD_SYM"
+      err "$f references unsupported glibc 2.34+/2.38+/time64 symbols (incompatible with glibc 2.13 chroot): $BAD_SYM"
       exit 1
     fi
     if arm-linux-gnueabi-readelf -A "$REPO_ROOT/scripts/shims/$f" 2>/dev/null | grep -qi 'Tag_ABI_VFP_args'; then
@@ -720,12 +720,12 @@ CEOF
       exit 1
     fi
     BAD_DFB_SYM=$(arm-linux-gnueabi-nm -u -D "$DFB_SO_OUT" 2>/dev/null \
-      | grep -E '__isoc23_|_time64' || true)
+      | grep -E '__isoc23_|_time64|__clock_.*64|__gettimeofday64|__nanosleep64|__select64|__pselect64|__ppoll64|__time64' || true)
     if [ -n "$BAD_DFB_SYM" ]; then
-      err "$DFB_SO_OUT references unsupported glibc 2.38+/time64 symbols: $BAD_DFB_SYM"
+      err "$DFB_SO_OUT references unsupported glibc 2.34+/2.38+/time64 symbols: $BAD_DFB_SYM"
       exit 1
     fi
-    log "Built DirectFB module: $DFB_SO_OUT (GLIBC <= 2.7 & no __isoc23_ verified)"
+    log "Built DirectFB module: $DFB_SO_OUT (GLIBC <= 2.7 & no __isoc23_/time64 verified)"
     # Produce per-model SONAME-patched copies when RX3/XZ sysroots use .so.0 vs .so.6
     for pair in "rx3:$RX3_ROOTFS" "xz:$XZ_ROOTFS"; do
       m_id="${pair%%:*}"
