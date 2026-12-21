@@ -555,6 +555,98 @@ if [ "$SKIP_DIRECTFB" -eq 0 ] && [ -n "$SHIM_SYSROOT" ]; then
       cd "$DFB_WORK"
       patch -p1 --fuzz=0 < "$REPO_ROOT/tools/build-directfb/directfb-full.diff"
 
+      # Match Pioneer stock DFB_CORE_SYSTEM_ABI_VERSION (e.g. 9 for directfb-1.4-0 vs 10 in 1.4.16).
+      STOCK_DFB_SYS="$(ls "$SHIM_SYSROOT"/usr/lib/directfb-1.4-*/systems/libdirectfb_fbdev.so 2>/dev/null | head -n 1 || true)"
+      if [ -n "$STOCK_DFB_SYS" ] && [ -f "$STOCK_DFB_SYS" ]; then
+        STOCK_ABI="$(arm-linux-gnueabi-objdump -d "$STOCK_DFB_SYS" 2>/dev/null \
+          | grep -B 12 'direct_modules_register@plt' \
+          | awk '/mov[[:space:]]+r1,[[:space:]]*#[0-9]+/ { sub(/.*#/, "", $0); sub(/[^0-9].*/, "", $0); v=$0 } END { print v }')"
+        if [ -n "$STOCK_ABI" ] && [ "$STOCK_ABI" -gt 0 ] 2>/dev/null; then
+          sed -i -E "s|^#define[[:space:]]+DFB_CORE_SYSTEM_ABI_VERSION[[:space:]]+[0-9]+|#define DFB_CORE_SYSTEM_ABI_VERSION          $STOCK_ABI|" src/core/system.h
+          echo "[dualboot] Matched stock DFB_CORE_SYSTEM_ABI_VERSION=$STOCK_ABI (from $STOCK_DFB_SYS)"
+        fi
+      fi
+
+      # Add automatic post-system_initialize trace logging to /tmp/dfbdig.log.
+      # Leave enabled while bringing up new hardware; disable later with DFB_TRACE=0.
+      if [ "${DFB_TRACE:-1}" != "0" ]; then
+        python3 - <<'PYEOF'
+import os, re
+
+def inject_after_decls(src, func_name, stmt):
+    pat = re.compile(r'(^[a-zA-Z_][a-zA-Z0-9_*\s]*\b' + re.escape(func_name) + r'\s*\([^;{]*\)\s*\{)', re.M)
+    m = pat.search(src)
+    if not m:
+        return src, False
+    start = m.end()
+    # Skip leading variable declarations up to the first blank line inside the function body
+    chunk = src[start:start + 1500]
+    if stmt in chunk[:400]:
+        return src, False
+    blank = re.search(r'\n[ \t]*\n', chunk)
+    close = chunk.find('\n}')
+    if blank and (close == -1 or blank.start() < close):
+        pos = start + blank.end()
+        return src[:pos] + '     ' + stmt + '\n' + src[pos:], True
+    return src[:start] + '\n     ' + stmt + '\n' + src[start:], True
+
+def log_stmt(msg, limit=0):
+    if limit > 0:
+        return ('{ static int _tc = 0; if (_tc++ < %d) { FILE *_f = fopen("/tmp/dfbdig.log","a"); '
+                'if (_f) { fprintf(_f, "%s (call=%%d)\\n", _tc); fclose(_f); } } }') % (limit, msg)
+    return '{ FILE *_f = fopen("/tmp/dfbdig.log","a"); if (_f) { fprintf(_f, "%s\\n"); fclose(_f); } }' % msg
+
+fbdev_c = "systems/fbdev/fbdev.c"
+if os.path.isfile(fbdev_c):
+    with open(fbdev_c, "r") as f:
+        s = f.read()
+    # Ensure system_initialize milestones are logged
+    for marker, msg in [
+        ('shared->orig_cmap_memory = SHMALLOC', 'step: orig_cmap SHMALLOC'),
+        ('dfb_surface_pool_initialize( core, &fbdevSurfacePoolFuncs', 'step: surface_pool_init'),
+    ]:
+        if msg not in s and marker in s:
+            s = s.replace(marker, log_stmt(msg) + '\n     ' + marker, 1)
+    if 'system_initialize: returning DFB_OK' not in s:
+        s = s.replace('return DFB_OK;\n\n\nerror:', log_stmt('system_initialize: returning DFB_OK') + '\n     return DFB_OK;\n\n\nerror:', 1)
+    if 'system_initialize: ERROR ret=' not in s:
+        s = s.replace('error:\n     if (shared) {',
+                      'error:\n     { FILE *_f = fopen("/tmp/dfbdig.log","a"); if (_f) { fprintf(_f, "system_initialize: ERROR ret=%d\\n", (int)ret); fclose(_f); } }\n     if (shared) {', 1)
+    # Post-system_initialize callbacks
+    for fn, msg, lim in [
+        ('system_get_info',   'trace: system_get_info', 2),
+        ('system_join',       'trace: system_join', 2),
+        ('primaryInitScreen', 'trace: primaryInitScreen', 0),
+        ('primaryInitLayer',  'trace: primaryInitLayer', 0),
+        ('primaryTestRegion', 'trace: primaryTestRegion', 3),
+        ('primarySetRegion',  'trace: primarySetRegion', 3),
+        ('primaryFlipRegion', 'trace: primaryFlipRegion', 3),
+        ('dfb_fbdev_set_mode','trace: dfb_fbdev_set_mode', 3),
+    ]:
+        s, _ = inject_after_decls(s, fn, log_stmt(msg, lim))
+    with open(fbdev_c, "w") as f:
+        f.write(s)
+
+pool_c = "systems/fbdev/fbdev_surface_pool.c"
+if os.path.isfile(pool_c):
+    with open(pool_c, "r") as f:
+        p = f.read()
+    if '#include <stdio.h>' not in p:
+        p = '#include <stdio.h>\n' + p
+    for fn, msg, lim in [
+        ('fbdevInitPool',       'trace: fbdevInitPool', 0),
+        ('fbdevJoinPool',       'trace: fbdevJoinPool', 0),
+        ('fbdevTestConfig',     'trace: fbdevTestConfig', 3),
+        ('fbdevAllocateBuffer', 'trace: fbdevAllocateBuffer', 3),
+        ('fbdevLock',           'trace: fbdevLock', 5),
+    ]:
+        p, _ = inject_after_decls(p, fn, log_stmt(msg, lim))
+    with open(pool_c, "w") as f:
+        f.write(p)
+PYEOF
+        echo "[dualboot] Added post-system_initialize DirectFB trace hooks -> /tmp/dfbdig.log (DFB_TRACE=1)"
+      fi
+
       # Provide glibc 2.13 compat_shim.c expected by systems/fbdev/Makefile.am
       if [ ! -f systems/fbdev/compat_shim.c ]; then
         cat > systems/fbdev/compat_shim.c <<'CEOF'
