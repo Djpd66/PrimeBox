@@ -1,0 +1,570 @@
+diff --git a/systems/fbdev/Makefile.am b/systems/fbdev/Makefile.am
+index 9aa25b4..7bf8feb 100644
+--- a/systems/fbdev/Makefile.am
++++ b/systems/fbdev/Makefile.am
+@@ -33,6 +33,7 @@ libdirectfb_fbdev_la_LDFLAGS = \
+ 	$(SYSFS_LIBS)
+ 
+ libdirectfb_fbdev_la_SOURCES = \
++	compat_shim.c \
+ 	agp.c			\
+ 	fbdev.c			\
+ 	fbdev_surface_pool.c	\
+diff --git a/systems/fbdev/fbdev.c b/systems/fbdev/fbdev.c
+index d6c93a5..6ca8421 100644
+--- a/systems/fbdev/fbdev.c
++++ b/systems/fbdev/fbdev.c
+@@ -31,6 +31,7 @@
+ #include <asm/types.h>    /* Needs to be included before dfb_types.h */
+ 
+ #include <unistd.h>
++#include <sys/syscall.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <errno.h>
+@@ -113,6 +114,164 @@ static int fbdev_ioctl( int request, void *arg, int arg_size );
+ 
+ #define FBDEV_IOCTL(request,arg)   fbdev_ioctl( request, arg, sizeof(*(arg)) )
+ 
++extern FBDev *dfb_fbdev;
++
++/*
++ * ROTATION & SCALING (Prime GO / Prime 4):
++ * Convert RGB565/RGB32 logical surface (1280x800 RX3 or 800x480 XZ) into
++ * the physical framebuffer with optional rotation (90/270/180/0) and LUT scaling.
++ */
++static unsigned int dfb_rgb565_lut[65536];
++static int          dfb_rgb565_lut_ready = 0;
++
++static void
++dfb_init_rgb565_lut( void )
++{
++     unsigned int px;
++     if (dfb_rgb565_lut_ready)
++          return;
++     for (px = 0; px < 65536; px++) {
++          unsigned int r = (px >> 11) & 0x1f;
++          unsigned int g = (px >> 5)  & 0x3f;
++          unsigned int b = px & 0x1f;
++          r = (r << 3) | (r >> 2);
++          g = (g << 2) | (g >> 4);
++          b = (b << 3) | (b >> 2);
++          dfb_rgb565_lut[px] = 0xff000000U | (r << 16) | (g << 8) | b;
++     }
++     dfb_rgb565_lut_ready = 1;
++}
++
++static void
++fbdev_rotate_primary( unsigned char *src, int sw, int sh, int spitch,
++                      unsigned char *dst, int fw, int fh, int fpitch,
++                      int deg )
++{
++     FBDevShared *shared = dfb_fbdev->shared;
++     int src_bpp = (shared->rot_src_bpp >= 2) ? shared->rot_src_bpp : 4;
++     int land_w = (deg == 90 || deg == 270) ? fh : fw;
++     int land_h = (deg == 90 || deg == 270) ? fw : fh;
++     int out_w = land_w, out_h = land_h, off_x = 0, off_y = 0;
++     int dx, dy;
++
++     static int c_sw = -1, c_sh = -1, c_ow = -1, c_oh = -1;
++     static int x_lut[2048];
++     static int y_lut[2048];
++     static unsigned int cleared_mask = 0;
++
++     if (!src || !dst || sw <= 0 || sh <= 0 || fw <= 0 || fh <= 0)
++          return;
++
++     if (src_bpp == 2 && !dfb_rgb565_lut_ready)
++          dfb_init_rgb565_lut();
++
++     if (sw != land_w || sh != land_h) {
++          if (shared->scale_mode == 1) {
++               if (land_w * sh <= land_h * sw) {
++                    out_w = land_w;
++                    out_h = (land_w * sh) / sw;
++               } else {
++                    out_h = land_h;
++                    out_w = (land_h * sw) / sh;
++               }
++               off_x = (land_w - out_w) / 2;
++               off_y = (land_h - out_h) / 2;
++          }
++     }
++     if (out_w > 2048) out_w = 2048;
++     if (out_h > 2048) out_h = 2048;
++
++     if (out_w != land_w || out_h != land_h) {
++          int buf_idx = (fh > 0 && fpitch > 0) ? (int)((dst - (unsigned char *)dfb_fbdev->framebuffer_base) / (fh * fpitch)) : 0;
++          if (buf_idx >= 0 && buf_idx < 8 && !(cleared_mask & (1U << buf_idx))) {
++               int ry;
++               for (ry = 0; ry < fh; ry++)
++                    memset( dst + ry * fpitch, 0, (size_t)fw * 4 );
++               cleared_mask |= (1U << buf_idx);
++          }
++     }
++
++     if (deg == 0 && out_w == sw && out_h == sh && off_x == 0 && off_y == 0) {
++          if (src_bpp == 2) {
++               const unsigned int *lut = dfb_rgb565_lut;
++               for (dy = 0; dy < sh; dy++) {
++                    const unsigned short *srow = (const unsigned short *)(src + dy * spitch);
++                    unsigned int       *drow = (unsigned int *)(dst + dy * fpitch);
++                    for (dx = 0; dx < sw; dx++)
++                         drow[dx] = lut[srow[dx]];
++               }
++          } else {
++               size_t row_bytes = (size_t)sw * 4;
++               if ((size_t)spitch == row_bytes && (size_t)fpitch == row_bytes) {
++                    memcpy( dst, src, (size_t)sh * row_bytes );
++               } else {
++                    for (dy = 0; dy < sh; dy++)
++                         memcpy( dst + dy * fpitch, src + dy * spitch, row_bytes );
++               }
++          }
++          return;
++     }
++
++     if (sw != c_sw || sh != c_sh || out_w != c_ow || out_h != c_oh) {
++          for (dx = 0; dx < out_w; dx++)
++               x_lut[dx] = (dx * sw) / out_w;
++          for (dy = 0; dy < out_h; dy++)
++               y_lut[dy] = (dy * sh) / out_h;
++          c_sw = sw; c_sh = sh; c_ow = out_w; c_oh = out_h;
++     }
++
++     if (deg == 0) {
++          for (dy = 0; dy < out_h; dy++) {
++               unsigned int *drow = (unsigned int *)(dst + (off_y + dy) * fpitch) + off_x;
++               if (src_bpp == 2) {
++                    const unsigned short *srow = (const unsigned short *)(src + y_lut[dy] * spitch);
++                    const unsigned int *lut = dfb_rgb565_lut;
++                    for (dx = 0; dx < out_w; dx++)
++                         drow[dx] = lut[srow[x_lut[dx]]];
++               } else {
++                    const unsigned int *srow = (const unsigned int *)(src + y_lut[dy] * spitch);
++                    for (dx = 0; dx < out_w; dx++)
++                         drow[dx] = srow[x_lut[dx]];
++               }
++          }
++          return;
++     }
++
++     for (dy = 0; dy < out_h; dy++) {
++          int ly = off_y + dy;
++          if (src_bpp == 2) {
++               const unsigned short *srow = (const unsigned short *)(src + y_lut[dy] * spitch);
++               const unsigned int *lut = dfb_rgb565_lut;
++               for (dx = 0; dx < out_w; dx++) {
++                    int lx = off_x + dx;
++                    unsigned int px = lut[srow[x_lut[dx]]];
++                    unsigned int *dp;
++                    if (deg == 90)
++                         dp = (unsigned int *)(dst + (land_w - 1 - lx) * fpitch + ly * 4);
++                    else if (deg == 270)
++                         dp = (unsigned int *)(dst + lx * fpitch + (land_h - 1 - ly) * 4);
++                    else
++                         dp = (unsigned int *)(dst + (land_h - 1 - ly) * fpitch + (land_w - 1 - lx) * 4);
++                    dp[0] = px;
++               }
++          } else {
++               const unsigned int *srow = (const unsigned int *)(src + y_lut[dy] * spitch);
++               for (dx = 0; dx < out_w; dx++) {
++                    int lx = off_x + dx;
++                    unsigned int px = srow[x_lut[dx]];
++                    unsigned int *dp;
++                    if (deg == 90)
++                         dp = (unsigned int *)(dst + (land_w - 1 - lx) * fpitch + ly * 4);
++                    else if (deg == 270)
++                         dp = (unsigned int *)(dst + lx * fpitch + (land_h - 1 - ly) * 4);
++                    else
++                         dp = (unsigned int *)(dst + (land_h - 1 - ly) * fpitch + (land_w - 1 - lx) * 4);
++                    dp[0] = px;
++               }
++          }
++     }
++}
++
+ FBDev *dfb_fbdev = NULL;
+ 
+ /******************************************************************************/
+@@ -500,6 +659,77 @@ system_initialize( CoreDFB *core, void **data )
+      dfb_fbdev_var_to_mode( &shared->current_var,
+                             &shared->current_mode );
+ 
++     shared->rot_deg     = 0;
++     shared->rot_enabled = 0;
++     shared->scale_mode  = 1;
++     shared->rot_scratch = NULL;
++     shared->rot_surface = NULL;
++     shared->rot_surface_size = 0;
++     {
++          const char *rot  = getenv( "DFB_ROTATE" );
++          const char *conv = getenv( "DFB_CONVERT_32" );
++          const char *sc   = getenv( "DFB_SCALE_MODE" );
++          int want_conv = (conv && atoi( conv ) != 0);
++          if (sc && strcmp( sc, "fill" ) == 0)
++               shared->scale_mode = 0;
++          if ((rot && rot[0] && strcmp( rot, "off" ) != 0) || want_conv) {
++               shared->rot_enabled = 1;
++               if (!rot || !rot[0] || !strcmp( rot, "none" ) || !strcmp( rot, "off" ) || !strcmp( rot, "0" ))
++                    shared->rot_deg = 0;
++               else if (!strcmp( rot, "left" ))
++                    shared->rot_deg = 90;
++               else if (!strcmp( rot, "right" ))
++                    shared->rot_deg = 270;
++               else
++                    shared->rot_deg = atoi( rot );
++
++               {
++                    struct fb_var_screeninfo rv;
++                    memset( &rv, 0, sizeof(rv) );
++                    if (syscall( SYS_ioctl, dfb_fbdev->fd, FBIOGET_VSCREENINFO, &rv ) == 0 && rv.xres)
++                         shared->real_var = rv;
++                    else {
++                         shared->real_var = shared->orig_var;
++                         shared->real_var.xres_virtual = shared->orig_var.xres;
++                         shared->real_var.yres_virtual = shared->fix.smem_len / shared->fix.line_length;
++                    }
++               }
++
++               shared->rot_fw = shared->real_var.xres;
++               shared->rot_fh = shared->real_var.yres;
++               {
++                    struct fb_fix_screeninfo rfx;
++                    memset( &rfx, 0, sizeof(rfx) );
++                    if (syscall( SYS_ioctl, dfb_fbdev->fd, FBIOGET_FSCREENINFO, &rfx ) == 0 && rfx.line_length)
++                         shared->rot_fpitch = rfx.line_length;
++                    else
++                         shared->rot_fpitch = shared->fix.line_length;
++               }
++               dfb_init_rgb565_lut();
++
++               {
++                    int lw = shared->orig_var.xres ? shared->orig_var.xres : 1280;
++                    int lh = shared->orig_var.yres ? shared->orig_var.yres : 800;
++                    int lbpp = (shared->orig_var.bits_per_pixel / 8);
++                    if (lbpp < 2) lbpp = 4;
++                    shared->rot_src_bpp = lbpp;
++                    shared->rot_scratch = malloc( (size_t)lh * lw * lbpp );
++                    shared->rot_surface = malloc( 3 * (size_t)lh * lw * lbpp );
++                    shared->rot_surface_size = 3 * lh * lw * lbpp;
++               }
++               if (shared->rot_scratch && shared->rot_surface)
++                    D_INFO( "FBDev/Rotate: enabled deg=%d scale=%s (fb %dx%d)\n",
++                            shared->rot_deg, shared->scale_mode ? "fit" : "fill",
++                            shared->rot_fw, shared->rot_fh );
++               else {
++                    shared->rot_deg = 0;
++                    shared->rot_enabled = 0;
++                    if (shared->rot_scratch) { free(shared->rot_scratch); shared->rot_scratch = NULL; }
++                    if (shared->rot_surface) { free(shared->rot_surface); shared->rot_surface = NULL; }
++               }
++          }
++     }
++
+      shared->orig_cmap_memory = SHMALLOC( pool_data, 256 * 2 * 4 );
+      if (!shared->orig_cmap_memory) {
+           ret = D_OOSHM();
+@@ -579,6 +809,15 @@ system_initialize( CoreDFB *core, void **data )
+ 
+ error:
+      if (shared) {
++          if (shared->rot_scratch) {
++               free( shared->rot_scratch );
++               shared->rot_scratch = NULL;
++          }
++          if (shared->rot_surface) {
++               free( shared->rot_surface );
++               shared->rot_surface = NULL;
++          }
++
+           if (shared->orig_cmap_memory)
+                SHFREE( pool_data, shared->orig_cmap_memory );
+ 
+@@ -1116,7 +1355,7 @@ primaryInitLayer( CoreLayer                  *layer,
+      /* fill out the default configuration */
+      config->flags      = DLCONF_WIDTH       | DLCONF_HEIGHT |
+                           DLCONF_PIXELFORMAT | DLCONF_BUFFERMODE;
+-     config->buffermode = DLBM_FRONTONLY;
++     config->buffermode = DLBM_TRIPLE;
+      config->width      = dfb_config->mode.width  ? dfb_config->mode.width  : default_mode->xres;
+      config->height     = dfb_config->mode.height ? dfb_config->mode.height : default_mode->yres;
+ 
+@@ -1325,7 +1564,15 @@ primarySetRegion( CoreLayer                  *layer,
+      FBDevShared *shared = dfb_fbdev->shared;
+ 
+      if (updated & CLRCF_SOURCE) {
+-          if (config->source.w == shared->current_var.xres && config->source.h == shared->current_var.yres) {
++          if (shared->rot_enabled) {
++               int frame_bytes = (lock->pitch > 0 && config->source.h > 0) ? (lock->pitch * config->source.h) : (config->source.w * 2 * config->source.h);
++               int idx = (frame_bytes > 0) ? (lock->offset / frame_bytes) : 0;
++               int yofs = idx * shared->rot_fh + config->source.y;
++               ret = dfb_fbdev_pan( config->source.x, yofs, true );
++               if (ret)
++                    return ret;
++          }
++          else if (config->source.w == shared->current_var.xres && config->source.h == shared->current_var.yres) {
+                ret = dfb_fbdev_pan( config->source.x, lock->offset / lock->pitch + config->source.y, true );
+                if (ret)
+                     return ret;
+@@ -1381,11 +1628,38 @@ primaryFlipRegion( CoreLayer             *layer,
+          !dfb_config->pollvsync_after)
+           dfb_screen_wait_vsync( dfb_screens_at(DSCID_PRIMARY) );
+ 
+-     ret = dfb_fbdev_pan( config->source.x,
+-                          lock->offset / lock->pitch + config->source.y,
+-                          (flags & DSFLIP_WAITFORSYNC) == DSFLIP_ONSYNC );
+-     if (ret)
+-          return ret;
++     if (dfb_fbdev->shared->rot_enabled) {
++          FBDevShared *shared = dfb_fbdev->shared;
++          int sw  = config->width;
++          int sh  = config->height;
++          int spitch = lock->pitch ? lock->pitch : shared->fix.line_length;
++          int fw  = shared->rot_fw;
++          int fh  = shared->rot_fh;
++          int fpitch = shared->rot_fpitch;
++          int idx = 0;
++
++          if (spitch > 0 && sh > 0)
++               idx = lock->offset / (spitch * sh);
++
++          fbdev_rotate_primary( (unsigned char*)shared->rot_surface + lock->offset,
++                                sw, sh, spitch,
++                                (unsigned char *)dfb_fbdev->framebuffer_base + idx * fh * fpitch,
++                                fw, fh, fpitch,
++                                shared->rot_deg );
++
++          ret = dfb_fbdev_pan( config->source.x,
++                               idx * fh + config->source.y,
++                               (flags & DSFLIP_WAITFORSYNC) == DSFLIP_ONSYNC );
++          if (ret)
++               return ret;
++     }
++     else {
++          ret = dfb_fbdev_pan( config->source.x,
++                               lock->offset / lock->pitch + config->source.y,
++                               (flags & DSFLIP_WAITFORSYNC) == DSFLIP_ONSYNC );
++          if (ret)
++               return ret;
++     }
+ 
+      if ((flags & DSFLIP_WAIT) &&
+          (dfb_config->pollvsync_after || !(flags & DSFLIP_ONSYNC)))
+@@ -1556,6 +1830,9 @@ dfb_fbdev_pan( int xoffset, int yoffset, bool onsync )
+ 
+      var = &shared->current_var;
+ 
++     if (dfb_fbdev->shared->rot_enabled && shared->real_var.xres)
++          var = &shared->real_var;
++
+      if (var->xres_virtual < xoffset + var->xres) {
+           D_ERROR( "DirectFB/FBDev: xres %d, vxres %d, xoffset %d\n",
+                     var->xres, var->xres_virtual, xoffset );
+@@ -1684,20 +1961,17 @@ dfb_fbdev_mode_to_var( const VideoMode           *mode,
+      else
+           var.yoffset = 0;
+ 
+-     /* Set buffer mode */
++     /* Set buffer mode (tolerate fixed-geometry fb without panning) */
+      switch (buffermode) {
+           case DLBM_TRIPLE:
+-               if (shared->fix.ypanstep == 0 && shared->fix.ywrapstep == 0)
+-                    return DFB_UNSUPPORTED;
+-
+-               var.yres_virtual *= 3;
+-               break;
+-
+           case DLBM_BACKVIDEO:
+                if (shared->fix.ypanstep == 0 && shared->fix.ywrapstep == 0)
+-                    return DFB_UNSUPPORTED;
++                    break;
+ 
+-               var.yres_virtual *= 2;
++               if (buffermode == DLBM_TRIPLE)
++                    var.yres_virtual *= 3;
++               else
++                    var.yres_virtual *= 2;
+                break;
+ 
+           case DLBM_BACKSYSTEM:
+@@ -1886,6 +2160,26 @@ dfb_fbdev_test_mode( const VideoMode             *mode,
+      if (ret)
+           return ret;
+ 
++     /* Force real fb format/geometry on fixed-mode DRM/fbdev panels */
++     {
++          struct fb_var_screeninfo real;
++          memset( &real, 0, sizeof(real) );
++          if (!FBDEV_IOCTL( FBIOGET_VSCREENINFO, &real ) && real.bits_per_pixel) {
++               var.bits_per_pixel = real.bits_per_pixel;
++               var.red            = real.red;
++               var.green          = real.green;
++               var.blue           = real.blue;
++               var.transp         = real.transp;
++               var.grayscale      = real.grayscale;
++               if (dfb_fbdev->shared->rot_enabled) {
++                    var.xres         = real.xres;
++                    var.yres         = real.yres;
++                    var.xres_virtual = real.xres_virtual;
++                    var.yres_virtual = real.yres_virtual;
++               }
++          }
++     }
++
+      /* Enable test mode */
+      var.activate = FB_ACTIVATE_TEST;
+ 
+@@ -1987,24 +2281,36 @@ dfb_fbdev_set_mode( const VideoMode         *mode,
+      }
+ 
+ 
++     {
++          struct fb_var_screeninfo real;
++          memset( &real, 0, sizeof(real) );
++          if (!FBDEV_IOCTL( FBIOGET_VSCREENINFO, &real ) && real.bits_per_pixel) {
++               var.bits_per_pixel = real.bits_per_pixel;
++               var.red            = real.red;
++               var.green          = real.green;
++               var.blue           = real.blue;
++               var.transp         = real.transp;
++               var.grayscale      = real.grayscale;
++          }
++     }
++
+      dfb_gfxcard_lock( GDLF_WAIT | GDLF_SYNC | GDLF_RESET | GDLF_INVALIDATE );
+ 
+      if (FBDEV_IOCTL( FBIOPUT_VSCREENINFO, &var ) < 0) {
+-          int erno = errno;
+-
+-          dfb_gfxcard_unlock();
+-
+-          D_DEBUG_AT( FBDev_Mode, "  => FAILED!\n" );
+-
+-          D_ERROR( "FBDev/Mode: Failed to switched to %dx%d (virtual %dx%d) at %d bit (%s)!\n",
+-                   var.xres, var.yres, var.xres_virtual, var.yres_virtual, var.bits_per_pixel,
+-                   dfb_pixelformat_name(config->format) );
+-
+-          return errno2result( erno );
++          D_DEBUG_AT( FBDev_Mode, "  => FBIOPUT_VSCREENINFO failed (ignored, using current fb mode)\n" );
++          goto readback;
+      }
+ 
+      D_DEBUG_AT( FBDev_Mode, "  => SUCCESS\n" );
+ 
++readback:
++     {
++          struct fb_var_screeninfo real_var;
++          memset( &real_var, 0, sizeof(real_var) );
++          if (!FBDEV_IOCTL( FBIOGET_VSCREENINFO, &real_var ) && real_var.xres)
++               var = real_var;
++     }
++
+      shared->current_var = var;
+      dfb_fbdev_var_to_mode( &var, &shared->current_mode );
+ 
+@@ -2699,6 +3005,8 @@ dfb_fbdev_set_rgb332_palette( void )
+      return ret;
+ }
+ 
++static pthread_mutex_t dfb_fb_ioctl_lock = PTHREAD_MUTEX_INITIALIZER;
++
+ static FusionCallHandlerResult
+ fbdev_ioctl_call_handler( int           caller,
+                           int           call_arg,
+@@ -2711,6 +3019,8 @@ fbdev_ioctl_call_handler( int           caller,
+      const char cursoroff_str[] = "\033[?1;0;0c";
+      const char blankoff_str[] = "\033[9;0]";
+ 
++     pthread_mutex_lock( &dfb_fb_ioctl_lock );
++
+      if (dfb_config->vt) {
+           if (!dfb_config->kd_graphics && call_arg == FBIOPUT_VSCREENINFO)
+                ioctl( dfb_fbdev->vt->fd, KDSETMODE, KD_GRAPHICS );
+@@ -2730,6 +3040,8 @@ fbdev_ioctl_call_handler( int           caller,
+           }
+      }
+ 
++     pthread_mutex_unlock( &dfb_fb_ioctl_lock );
++
+      *ret_val = ret;
+ 
+      return FCHR_RETURN;
+diff --git a/systems/fbdev/fbdev.h b/systems/fbdev/fbdev.h
+index a90a76b..7174209 100644
+--- a/systems/fbdev/fbdev.h
++++ b/systems/fbdev/fbdev.h
+@@ -98,6 +98,22 @@ typedef struct {
+      CoreLayerRegionConfig    config;
+ 
+      SurfaceManager          *manager;
++
++     /* ROTATION / SCALING / CONVERSION (Prime GO / Prime 4) */
++     int                      rot_enabled;
++     int                      rot_deg;
++     int                      scale_mode;
++     int                      rot_sw;
++     int                      rot_sh;
++     int                      rot_spitch;
++     int                      rot_fw;
++     int                      rot_fh;
++     int                      rot_fpitch;
++     void                    *rot_scratch;
++     void                    *rot_surface;   /* system-memory source surface */
++     int                      rot_surface_size;
++     int                      rot_src_bpp;    /* source surface bytes/pixel (2 or 4) */
++     struct fb_var_screeninfo real_var;      /* real fb geometry (bypasses shim) */
+ } FBDevShared;
+ 
+ typedef struct {
+diff --git a/systems/fbdev/fbdev_surface_pool.c b/systems/fbdev/fbdev_surface_pool.c
+index e6b9a12..56c6c09 100644
+--- a/systems/fbdev/fbdev_surface_pool.c
++++ b/systems/fbdev/fbdev_surface_pool.c
+@@ -285,17 +285,29 @@ fbdevAllocateBuffer( CoreSurfacePool       *pool,
+                D_INFO( "FBDev/Mode: Setting %dx%d %s\n", width, height, dfb_pixelformat_name(surface->config.format) );
+ 
+                highest = dfb_fbdev_find_mode( width, height );
++               if (!highest && shared->rot_enabled)
++                    highest = shared->modes;
+                if (!highest)
+                     return DFB_UNSUPPORTED;
+ 
+                ret = dfb_fbdev_set_mode( highest, surface, 0, 0 );
+-               if (ret)
++               if (ret && !shared->rot_enabled)
+                     return ret;
+           }
+ 
+-          alloc->pitch  = shared->fix.line_length;
+-          alloc->size   = surface->config.size.h * alloc->pitch;
+-          alloc->offset = index * alloc->size;
++          if (shared->rot_enabled) {
++               int bpp = DFB_BITS_PER_PIXEL(surface->config.format) / 8;
++               if (bpp < 2) bpp = 4;
++               alloc->pitch  = surface->config.size.w * bpp;
++               alloc->size   = surface->config.size.h * alloc->pitch;
++               alloc->offset = index * alloc->size;
++               shared->rot_src_bpp = bpp;
++          }
++          else {
++               alloc->pitch  = shared->fix.line_length;
++               alloc->size   = surface->config.size.h * alloc->pitch;
++               alloc->offset = index * alloc->size;
++          }
+ 
+           D_INFO( "FBDev/Surface: Allocated %dx%d %d bit %s buffer (index %d) at offset %d and pitch %d.\n",
+                   surface->config.size.w, surface->config.size.h, shared->current_var.bits_per_pixel,
+@@ -375,6 +387,12 @@ fbdevLock( CoreSurfacePool       *pool,
+      lock->addr   = dfb_fbdev->framebuffer_base + alloc->offset;
+      lock->phys   = dfb_fbdev->shared->fix.smem_start + alloc->offset;
+ 
++     if (allocation->surface &&
++         (allocation->surface->type & CSTF_LAYER) &&
++         allocation->surface->resource_id == DLID_PRIMARY &&
++         dfb_fbdev->shared->rot_enabled && dfb_fbdev->shared->rot_surface)
++          lock->addr = (char*)dfb_fbdev->shared->rot_surface + alloc->offset;
++
+      D_DEBUG_AT( FBDev_SurfLock, "  -> offset %lu, pitch %d, addr %p, phys 0x%08lx\n",
+                  lock->offset, lock->pitch, lock->addr, lock->phys );
+ 

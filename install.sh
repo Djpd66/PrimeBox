@@ -114,9 +114,9 @@ DEST="$(CDPATH= cd -- "$DEST" && pwd)"
 
 ensure_system_deps() {
     if [ "$SKIP_BUILD" -eq 0 ]; then
-        if ! "$REPO_ROOT/scripts/build-dualboot-prime4.sh" --check >/dev/null 2>&1 || [ ! -x "$REPO_ROOT/.cache/bin/fluxcomp" ]; then
+        if ! "$REPO_ROOT/scripts/build-dualboot-prime4.sh" --check >/dev/null 2>&1; then
             if [ "$(id -u)" -eq 0 ]; then
-                echo "[+] checking/installing missing build dependencies & DirectFB/fluxcomp cache..."
+                echo "[+] checking/installing missing build dependencies & DirectFB 1.4.0 cache..."
                 "$REPO_ROOT/scripts/build-enginex-prime4.sh" --install-deps
             elif command -v sudo >/dev/null 2>&1; then
                 echo "[+] requesting sudo to install missing build dependencies..."
@@ -628,11 +628,11 @@ if [ "$SKIP_BUILD" -eq 0 ] && { [ -n "$XZ_ROOTFS_READY" ] || [ -n "$RX3_ROOTFS_R
         fi
     fi
 
-    if [ ! -d "$REPO_ROOT/.cache/directfb-1.4.16" ] && command -v git >/dev/null 2>&1; then
-        echo "[+] caching DirectFB 1.4 source tree (.cache/directfb-1.4.16)..."
+    if [ ! -d "$REPO_ROOT/.cache/directfb-1.4.0" ] && command -v git >/dev/null 2>&1; then
+        echo "[+] caching DirectFB 1.4.0 source tree (.cache/directfb-1.4.0)..."
         mkdir -p "$REPO_ROOT/.cache"
-        git clone --depth 1 --branch directfb-1.4 https://github.com/deniskropp/DirectFB.git \
-            "$REPO_ROOT/.cache/directfb-1.4.16" || true
+        git clone --depth 1 --branch DIRECTFB_1_4_0 https://github.com/Distrotech/DirectFB.git \
+            "$REPO_ROOT/.cache/directfb-1.4.0" || true
     fi
 
     BUILD_ARGS=""

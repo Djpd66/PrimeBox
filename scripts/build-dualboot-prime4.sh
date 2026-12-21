@@ -87,19 +87,18 @@ warn() { printf '[dualboot][WARN] %s\n' "$*" >&2; }
 err()  { printf '[dualboot][ERROR] %s\n' "$*" >&2; }
 
 # -----------------------------------------------------------------------------
-# Pinned DirectFB source
+# Pinned DirectFB 1.4.0 source (matches Pioneer XDJ-RX3 / XDJ-XZ stock ABI)
 #
-# tools/build-directfb/directfb-full.diff is generated against this exact
-# commit. Without the pin, upstream branch movement makes the patch fail with
-# fuzz/rejects (it has happened). The cache is re-cloned when HEAD or the
-# working tree does not match.
+# tools/build-directfb/directfb-1.4.0-fbdev.diff is generated against this exact
+# tag (DIRECTFB_1_4_0, ABI=9, _CSAID_NUM=0x10, no FusionObject in
+# CoreSurfaceBuffer, libdirectfb-1.4.so.0 / directfb-1.4-0).
 # -----------------------------------------------------------------------------
-DIRECTFB_REPO="https://github.com/deniskropp/DirectFB.git"
-DIRECTFB_BRANCH="directfb-1.4"
-DIRECTFB_COMMIT="363739298335a0f76dea2de1c9bc523293242baa"
+DIRECTFB_REPO="https://github.com/Distrotech/DirectFB.git"
+DIRECTFB_BRANCH="DIRECTFB_1_4_0"
+DIRECTFB_COMMIT="243d71d1cfa67ab3963590fe39b25d93a53333dc"
 
 ensure_directfb_cache() {
-  local d="$CACHE_DIR/directfb-1.4.16"
+  local d="$CACHE_DIR/directfb-1.4.0"
   if [ -d "$d/.git" ] \
      && [ "$(git -C "$d" rev-parse HEAD 2>/dev/null)" = "$DIRECTFB_COMMIT" ]; then
     # Drop generated/ignored leftovers (ltmain.sh, Makefiles, config.status)
@@ -246,9 +245,11 @@ prepare_offline_cache() {
     fi
   fi
 
-  # 3) Cache & build host fluxcomp (needed by DirectFB git checkout src/core/*.flux)
-  if [ "$SKIP_DIRECTFB" -eq 0 ]; then
-    ensure_fluxcomp || true
+  # 3) DirectFB 1.4.0 has no .flux files; only build fluxcomp if a newer tree needs it
+  if [ "$SKIP_DIRECTFB" -eq 0 ] && [ -d "$CACHE_DIR/directfb-1.4.0" ]; then
+    if find "$CACHE_DIR/directfb-1.4.0" -name '*.flux' -print -quit 2>/dev/null | grep -q .; then
+      ensure_fluxcomp || true
+    fi
   fi
 }
 
@@ -538,14 +539,22 @@ DFB_SO_OUT="$CACHE_DIR/libdirectfb_fbdev-rot16.so"
 if [ "$SKIP_DIRECTFB" -eq 0 ] && [ -n "$SHIM_SYSROOT" ]; then
   if [ -z "$DIRECTFB_SRC" ]; then
     ensure_directfb_cache || true
-    if [ -f "$CACHE_DIR/directfb-1.4.16/autogen.sh" ]; then
+    if [ -f "$CACHE_DIR/directfb-1.4.0/autogen.sh" ]; then
+      DIRECTFB_SRC="$CACHE_DIR/directfb-1.4.0"
+    elif [ -f "$CACHE_DIR/directfb-1.4.16/autogen.sh" ]; then
       DIRECTFB_SRC="$CACHE_DIR/directfb-1.4.16"
     fi
   fi
   if [ -n "$DIRECTFB_SRC" ] && [ -d "$DIRECTFB_SRC" ]; then
-    ensure_fluxcomp
+    DFB_PATCH="$REPO_ROOT/tools/build-directfb/directfb-1.4.0-fbdev.diff"
+    DFB_IS_140=1
+    if find "$DIRECTFB_SRC" -name '*.flux' -print -quit 2>/dev/null | grep -q .; then
+      DFB_IS_140=0
+      DFB_PATCH="$REPO_ROOT/tools/build-directfb/directfb-full.diff"
+      ensure_fluxcomp
+    fi
     DFB_LOG="$CACHE_DIR/directfb-build.log"
-    log "Building patched DirectFB 1.4.16 fbdev module from $DIRECTFB_SRC (log: $DFB_LOG)..."
+    log "Building patched DirectFB fbdev module from $DIRECTFB_SRC (patch: $(basename "$DFB_PATCH"), log: $DFB_LOG)..."
     DFB_WORK="$CACHE_DIR/directfb-build"
     rm -rf "$DFB_WORK"
     cp -a "$DIRECTFB_SRC" "$DFB_WORK"
@@ -553,7 +562,7 @@ if [ "$SKIP_DIRECTFB" -eq 0 ] && [ -n "$SHIM_SYSROOT" ]; then
     (
       set -e
       cd "$DFB_WORK"
-      patch -p1 --fuzz=0 < "$REPO_ROOT/tools/build-directfb/directfb-full.diff"
+      patch -p1 --fuzz=0 < "$DFB_PATCH"
 
       # Match Pioneer stock DFB_CORE_SYSTEM_ABI_VERSION (e.g. 9 for directfb-1.4-0 vs 10 in 1.4.16).
       STOCK_DFB_SYS="$(ls "$SHIM_SYSROOT"/usr/lib/directfb-1.4-*/systems/libdirectfb_fbdev.so 2>/dev/null | head -n 1 || true)"

@@ -183,6 +183,12 @@ if [ -z "$DFB_SYS_DIR" ]; then
 fi
 cp "$DFB_SO" "$DFB_SYS_DIR/libdirectfb_fbdev.so" || { log_line "ERROR: failed copying DirectFB module to $DFB_SYS_DIR" >&2; exit 1; }
 chmod 755 "$DFB_SYS_DIR/libdirectfb_fbdev.so"
+# Disable Pioneer's i.MX6 Vivante GPU driver (crashes/tears down DirectFB on Prime 4)
+DFB_GFX_DIR="$(dirname "$DFB_SYS_DIR")/gfxdrivers"
+if [ -f "$DFB_GFX_DIR/libdirectfb_gal.so" ]; then
+    mv -f "$DFB_GFX_DIR/libdirectfb_gal.so" "$DFB_GFX_DIR/libdirectfb_gal.so.disabled"
+    log_line "Disabled Vivante gfxdriver: $DFB_GFX_DIR/libdirectfb_gal.so.disabled"
+fi
 log_line "DirectFB module installed: $DFB_SYS_DIR/libdirectfb_fbdev.so (from $DFB_SO)"
 
 rm -f /tmp/guard_LocalDBServer /tmp/req_LocalDBServer /tmp/knobshim.log /tmp/audioshim.log /tmp/fbshim-tsc.log /tmp/dfbdig*.log /tmp/rot_surface.dump
@@ -253,6 +259,7 @@ chroot "$CHROOT_DIR" env \
     DFB_ROTATE="$DFB_ROTATE" \
     DFB_CONVERT_32="$DFB_CONVERT_32" \
     DFB_SCALE_MODE="$DFB_SCALE_MODE" \
+    DFBARGS="${DFBARGS:-system=fbdev,no-vt,no-cursor,no-hardware,disable-module=gal}" \
     AUDIOSHIM_MIX_DECKS="$AUDIOSHIM_MIX_DECKS" \
     JOG_PPR="${JOG_PPR:-512}" \
     JOG_VERBOSE="${JOG_VERBOSE:-0}" \
