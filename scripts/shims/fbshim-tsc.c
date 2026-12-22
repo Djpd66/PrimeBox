@@ -116,11 +116,17 @@ static int real_poll(struct pollfd *fds, nfds_t nfds, int timeout)
 }
 static int real_pipe2(int fds[2])
 {
-    return syscall(SYS_pipe2, fds, 0);
+#ifdef SYS_pipe2
+    int r = (int)syscall(SYS_pipe2, fds, 0);
+    if (r == 0 || errno != ENOSYS)
+        return r;
+#endif
+    return (int)syscall(SYS_pipe, fds);
 }
 
 static void tlog(const char *fmt, ...)
 {
+    int saved_errno = errno;
     char buf[256];
     va_list ap;
     va_start(ap, fmt);
@@ -134,11 +140,21 @@ static void tlog(const char *fmt, ...)
             real_close(fd);
         }
     }
+    errno = saved_errno;
 }
 
 /* ============ PART 2: tsc2007 / ak4187 emulation ============ */
 #define TSC_DEVICE     "/dev/tsc2007_2-0048"
 #define AK_DEVICE      "/dev/ak4187_2-0048"
+
+static int is_tsc_path(const char *p)
+{
+    return p && strstr(p, "tsc2007") != NULL;
+}
+static int is_ak_path(const char *p)
+{
+    return p && strstr(p, "ak4187") != NULL;
+}
 #define DEFAULT_EVDEV  "/dev/input/event0"
 #define DEFAULT_MAX    2048
 #define TSC_MAX_X      3
@@ -200,14 +216,86 @@ static int  g_touch_verbose = 0;
 static int  g_xz_ak_minx = 824, g_xz_ak_spanx = 3208, g_xz_ak_miny = 925, g_xz_ak_spany = 3056;
 static int  g_xz_tsc_minx = 77, g_xz_tsc_spanx = 3900, g_xz_tsc_miny = 90, g_xz_tsc_spany = 3864;
 
+#define MAX_TOUCH_CLIENTS 8
+
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 02000000
+#endif
+#ifndef O_TMPFILE
+#define O_TMPFILE 020200000
+#endif
+
+struct touch_client {
+    int active;
+    int wr_fd;
+    int refs;
+};
+
 static int  evfd = -1;
-static int  out_pipe[2] = { -1, -1 };   /* [0] read end (dup'd for rbp), [1] write end */
+static struct touch_client g_clients[MAX_TOUCH_CLIENTS];
 static pthread_t reader_tid;
 static int  reader_started = 0;
 
 static unsigned char fake_touch_fd[MAX_TRACK_FDS]; /* 0=none, 1=tsc2007, 2=ak4187 */
+static signed char   fd_client_slot[MAX_TRACK_FDS]; /* -1=none, 0..MAX_TOUCH_CLIENTS-1 */
+static int  fd_client_inited = 0;
 static unsigned char is_gpio_fd[MAX_TRACK_FDS];
 static pthread_mutex_t g_touch_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void init_fd_client_table_locked(void)
+{
+    if (fd_client_inited) return;
+    for (int i = 0; i < MAX_TRACK_FDS; i++)
+        fd_client_slot[i] = -1;
+    for (int i = 0; i < MAX_TOUCH_CLIENTS; i++) {
+        g_clients[i].active = 0;
+        g_clients[i].wr_fd = -1;
+        g_clients[i].refs = 0;
+    }
+    fd_client_inited = 1;
+}
+
+static void release_touch_fd_locked(int fd)
+{
+    if (fd < 0 || fd >= MAX_TRACK_FDS) return;
+    init_fd_client_table_locked();
+    int slot = fd_client_slot[fd];
+    fake_touch_fd[fd] = 0;
+    fd_client_slot[fd] = -1;
+    if (slot >= 0 && slot < MAX_TOUCH_CLIENTS && g_clients[slot].active) {
+        if (g_clients[slot].refs > 0)
+            g_clients[slot].refs--;
+        if (g_clients[slot].refs == 0) {
+            if (g_clients[slot].wr_fd >= 0) {
+                real_close(g_clients[slot].wr_fd);
+                g_clients[slot].wr_fd = -1;
+            }
+            g_clients[slot].active = 0;
+        }
+    }
+}
+
+static void copy_tracked_fd_locked(int oldfd, int newfd)
+{
+    if (newfd < 0 || newfd >= MAX_TRACK_FDS) return;
+    init_fd_client_table_locked();
+    if (newfd != oldfd)
+        release_touch_fd_locked(newfd);
+    if (oldfd >= 0 && oldfd < MAX_TRACK_FDS) {
+        is_gpio_fd[newfd] = is_gpio_fd[oldfd];
+        fake_touch_fd[newfd] = fake_touch_fd[oldfd];
+        int slot = fd_client_slot[oldfd];
+        if (newfd != oldfd) {
+            fd_client_slot[newfd] = (signed char)slot;
+            if (slot >= 0 && slot < MAX_TOUCH_CLIENTS && g_clients[slot].active)
+                g_clients[slot].refs++;
+        }
+    } else if (newfd != oldfd) {
+        is_gpio_fd[newfd] = 0;
+        fake_touch_fd[newfd] = 0;
+        fd_client_slot[newfd] = -1;
+    }
+}
 
 static int parse_rot_str(const char *s)
 {
@@ -598,8 +686,21 @@ static void push_touch(int flag, int x, int y)
     buf[3] = (unsigned char)((x >> 8) & 0xff);
     buf[4] = (unsigned char)(y & 0xff);
     buf[5] = (unsigned char)((y >> 8) & 0xff);
-    if (out_pipe[1] >= 0)
-        (void)real_write(out_pipe[1], buf, 6);
+
+    pthread_mutex_lock(&g_touch_lock);
+    init_fd_client_table_locked();
+    for (int i = 0; i < MAX_TOUCH_CLIENTS; i++) {
+        if (!g_clients[i].active || g_clients[i].wr_fd < 0)
+            continue;
+        ssize_t w = real_write(g_clients[i].wr_fd, buf, 6);
+        if (w < 0 && errno == EPIPE) {
+            real_close(g_clients[i].wr_fd);
+            g_clients[i].wr_fd = -1;
+            g_clients[i].active = 0;
+            g_clients[i].refs = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_touch_lock);
 }
 
 static void *reader_thread(void *arg)
@@ -607,11 +708,13 @@ static void *reader_thread(void *arg)
     struct input_event ev;
     int rx = 0, ry = 0;
     int st_x = 0, st_y = 0;
+    int st_has_xy = 0;
     int btn_touch_down = 0;
     int cur_slot = 0;
     int active_slot = -1;
     int mt_seen = 0;
     int slot_down[MAX_MT_SLOTS];
+    int slot_has_xy[MAX_MT_SLOTS];
     int slot_x[MAX_MT_SLOTS];
     int slot_y[MAX_MT_SLOTS];
     int last_flag = 0, last_x = 0, last_y = 0;
@@ -620,6 +723,7 @@ static void *reader_thread(void *arg)
     (void)arg;
 
     memset(slot_down, 0, sizeof(slot_down));
+    memset(slot_has_xy, 0, sizeof(slot_has_xy));
     memset(slot_x, 0, sizeof(slot_x));
     memset(slot_y, 0, sizeof(slot_y));
 
@@ -640,6 +744,8 @@ static void *reader_thread(void *arg)
                 if (evfd < 0)
                     usleep(500000);
             }
+            tlog("touch: evdev reopened %s (%s)\n",
+                 g_evdev_path, g_evdev_name[0] ? g_evdev_name : "unknown");
             continue;
         }
         if (diag_events < 12) {
@@ -654,12 +760,16 @@ static void *reader_thread(void *arg)
                     cur_slot = ev.value;
             } else if (ev.code == ABS_MT_X) {
                 mt_seen = 1;
-                if (cur_slot >= 0 && cur_slot < MAX_MT_SLOTS)
+                if (cur_slot >= 0 && cur_slot < MAX_MT_SLOTS) {
                     slot_x[cur_slot] = ev.value;
+                    slot_has_xy[cur_slot] |= 1;
+                }
             } else if (ev.code == ABS_MT_Y) {
                 mt_seen = 1;
-                if (cur_slot >= 0 && cur_slot < MAX_MT_SLOTS)
+                if (cur_slot >= 0 && cur_slot < MAX_MT_SLOTS) {
                     slot_y[cur_slot] = ev.value;
+                    slot_has_xy[cur_slot] |= 2;
+                }
             } else if (ev.code == ABS_MT_TID) {
                 mt_seen = 1;
                 if (cur_slot >= 0 && cur_slot < MAX_MT_SLOTS) {
@@ -679,8 +789,10 @@ static void *reader_thread(void *arg)
                 }
             } else if (ev.code == ABS_X) {
                 st_x = ev.value;
+                st_has_xy |= 1;
             } else if (ev.code == ABS_Y) {
                 st_y = ev.value;
+                st_has_xy |= 2;
             }
             break;
         case EV_KEY:
@@ -692,14 +804,19 @@ static void *reader_thread(void *arg)
                 int cur_flag = 0;
                 if (active_slot >= 0 && slot_down[active_slot]) {
                     cur_flag = 1;
-                    rx = slot_x[active_slot];
-                    ry = slot_y[active_slot];
+                    if (slot_has_xy[active_slot] == 3 || st_has_xy != 3) {
+                        rx = slot_x[active_slot];
+                        ry = slot_y[active_slot];
+                    } else {
+                        rx = st_x;
+                        ry = st_y;
+                    }
                 } else if (btn_touch_down) {
                     cur_flag = 1;
-                    if (mt_seen && cur_slot >= 0 && cur_slot < MAX_MT_SLOTS) {
+                    if (mt_seen && cur_slot >= 0 && cur_slot < MAX_MT_SLOTS && slot_has_xy[cur_slot] == 3) {
                         rx = slot_x[cur_slot];
                         ry = slot_y[cur_slot];
-                    } else {
+                    } else if (st_has_xy == 3) {
                         rx = st_x;
                         ry = st_y;
                     }
@@ -711,10 +828,18 @@ static void *reader_thread(void *arg)
                 transform(rx, ry, &lx, &ly);
                 if (cur_flag != last_flag || (cur_flag && (lx != last_x || ly != last_y))) {
                     if (cur_flag && last_flag <= 0) {
-                        /* Touch down: send burst of 2 frames so TouchAdValueHysteresis
-                         * (which zeros the first frame as debounce) transitions 0->1->2 immediately */
+                        /* Touch down: emit 3 frames spaced by 6ms so TouchAdValueHysteresis
+                         * (which drops initial frame(s) after idle) reliably accepts quick taps. */
                         push_touch(1, lx, ly);
+                        usleep(6000);
                         push_touch(1, lx, ly);
+                        usleep(6000);
+                        push_touch(1, lx, ly);
+                    } else if (!cur_flag && last_flag > 0) {
+                        /* Touch up: emit 2 frames spaced by 4ms so lifts never get dropped. */
+                        push_touch(0, lx, ly);
+                        usleep(4000);
+                        push_touch(0, lx, ly);
                     } else {
                         push_touch(cur_flag, lx, ly);
                     }
@@ -735,7 +860,7 @@ static void *reader_thread(void *arg)
     return NULL;
 }
 
-static void ensure_reader(void)
+static void ensure_reader_locked(void)
 {
     if (reader_started)
         return;
@@ -745,15 +870,7 @@ static void ensure_reader(void)
         tlog("fbshim-tsc: failed to open evdev touch (%s, errno=%d)\n", g_evdev_path, errno);
         return;
     }
-    if (real_pipe2(out_pipe) < 0) {
-        real_close(evfd);
-        evfd = -1;
-        return;
-    }
     if (pthread_create(&reader_tid, NULL, reader_thread, NULL) != 0) {
-        real_close(out_pipe[0]);
-        real_close(out_pipe[1]);
-        out_pipe[0] = out_pipe[1] = -1;
         real_close(evfd);
         evfd = -1;
         return;
@@ -769,10 +886,13 @@ static void ensure_reader(void)
          g_opened_ak ? "ak4187" : "tsc2007");
 }
 
-static int tsc_open_impl(int is_ak)
+static int tsc_open_impl(int is_ak, int flags)
 {
-    int rd_end;
+    int fds[2] = { -1, -1 };
+    int slot = -1;
+
     pthread_mutex_lock(&g_touch_lock);
+    init_fd_client_table_locked();
     if (is_ak) {
         g_opened_ak = 1;
         const char *m = getenv("DUALBOOT_MODEL");
@@ -782,17 +902,53 @@ static int tsc_open_impl(int is_ak)
             g_log_h = 480;
         }
     }
-    ensure_reader();
-    if (out_pipe[0] < 0) {
+    ensure_reader_locked();
+
+    for (int i = 0; i < MAX_TOUCH_CLIENTS; i++) {
+        if (!g_clients[i].active) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        pthread_mutex_unlock(&g_touch_lock);
+        errno = EMFILE;
+        return -1;
+    }
+    if (real_pipe2(fds) < 0) {
         pthread_mutex_unlock(&g_touch_lock);
         return -1;
     }
-    rd_end = dup(out_pipe[0]);
-    if (rd_end >= 0 && rd_end < MAX_TRACK_FDS) {
-        fake_touch_fd[rd_end] = is_ak ? 2 : 1;
+
+    /* Write end is ALWAYS non-blocking + close-on-exec so reader_thread never stalls
+     * if rbp opens an auxiliary fd (e.g. for ioctl/probe) and never reads from it. */
+    int wfl = (int)syscall(SYS_fcntl, fds[1], F_GETFL, 0);
+    if (wfl >= 0)
+        (void)syscall(SYS_fcntl, fds[1], F_SETFL, wfl | O_NONBLOCK);
+    (void)syscall(SYS_fcntl, fds[1], F_SETFD, FD_CLOEXEC);
+
+    /* Read end strictly mirrors the caller's requested O_NONBLOCK / O_CLOEXEC flags. */
+    if (flags & O_NONBLOCK) {
+        int rfl = (int)syscall(SYS_fcntl, fds[0], F_GETFL, 0);
+        if (rfl >= 0 && !(rfl & O_NONBLOCK))
+            (void)syscall(SYS_fcntl, fds[0], F_SETFL, rfl | O_NONBLOCK);
+    }
+    if (flags & O_CLOEXEC)
+        (void)syscall(SYS_fcntl, fds[0], F_SETFD, FD_CLOEXEC);
+
+    g_clients[slot].active = 1;
+    g_clients[slot].wr_fd = fds[1];
+    g_clients[slot].refs = 1;
+    if (fds[0] >= 0 && fds[0] < MAX_TRACK_FDS) {
+        fake_touch_fd[fds[0]] = is_ak ? 2 : 1;
+        fd_client_slot[fds[0]] = (signed char)slot;
+    }
+    if (g_touch_verbose) {
+        tlog("touch: rbp_open dev=%s fd=%d slot=%d flags=0x%x nonblock=%d\n",
+             is_ak ? AK_DEVICE : TSC_DEVICE, fds[0], slot, flags, (flags & O_NONBLOCK) ? 1 : 0);
     }
     pthread_mutex_unlock(&g_touch_lock);
-    return rd_end;
+    return fds[0];
 }
 
 /* ============ entry points ============ */
@@ -810,10 +966,10 @@ int open(const char *pathname, int flags, ...)
         errno = EACCES;
         return -1;
     }
-    if (pathname && strcmp(pathname, TSC_DEVICE) == 0)
-        return tsc_open_impl(0);
-    if (pathname && strcmp(pathname, AK_DEVICE) == 0)
-        return tsc_open_impl(1);
+    if (is_tsc_path(pathname))
+        return tsc_open_impl(0, flags);
+    if (is_ak_path(pathname))
+        return tsc_open_impl(1, flags);
     int fd = real_openat(AT_FDCWD, pathname, flags, mode);
     if (fd >= 0 && fd < MAX_TRACK_FDS && pathname && strstr(pathname, "gpiodrv"))
         is_gpio_fd[fd] = 1;
@@ -833,10 +989,10 @@ int open64(const char *pathname, int flags, ...)
         errno = EACCES;
         return -1;
     }
-    if (pathname && strcmp(pathname, TSC_DEVICE) == 0)
-        return tsc_open_impl(0);
-    if (pathname && strcmp(pathname, AK_DEVICE) == 0)
-        return tsc_open_impl(1);
+    if (is_tsc_path(pathname))
+        return tsc_open_impl(0, flags);
+    if (is_ak_path(pathname))
+        return tsc_open_impl(1, flags);
     int fd = real_openat(AT_FDCWD, pathname, flags | O_LARGEFILE, mode);
     if (fd >= 0 && fd < MAX_TRACK_FDS && pathname && strstr(pathname, "gpiodrv"))
         is_gpio_fd[fd] = 1;
@@ -856,10 +1012,10 @@ int openat(int dirfd, const char *pathname, int flags, ...)
         errno = EACCES;
         return -1;
     }
-    if (pathname && strcmp(pathname, TSC_DEVICE) == 0)
-        return tsc_open_impl(0);
-    if (pathname && strcmp(pathname, AK_DEVICE) == 0)
-        return tsc_open_impl(1);
+    if (is_tsc_path(pathname))
+        return tsc_open_impl(0, flags);
+    if (is_ak_path(pathname))
+        return tsc_open_impl(1, flags);
     int fd = real_openat(dirfd, pathname, flags, mode);
     if (fd >= 0 && fd < MAX_TRACK_FDS && pathname && strstr(pathname, "gpiodrv"))
         is_gpio_fd[fd] = 1;
@@ -879,10 +1035,10 @@ int openat64(int dirfd, const char *pathname, int flags, ...)
         errno = EACCES;
         return -1;
     }
-    if (pathname && strcmp(pathname, TSC_DEVICE) == 0)
-        return tsc_open_impl(0);
-    if (pathname && strcmp(pathname, AK_DEVICE) == 0)
-        return tsc_open_impl(1);
+    if (is_tsc_path(pathname))
+        return tsc_open_impl(0, flags);
+    if (is_ak_path(pathname))
+        return tsc_open_impl(1, flags);
     int fd = real_openat(dirfd, pathname, flags | O_LARGEFILE, mode);
     if (fd >= 0 && fd < MAX_TRACK_FDS && pathname && strstr(pathname, "gpiodrv"))
         is_gpio_fd[fd] = 1;
@@ -895,14 +1051,73 @@ ssize_t read(int fd, void *buf, size_t count)
         memset(buf, 0, 1);
         return 1;
     }
-    return real_read(fd, buf, count);
+    int is_touch = (fd >= 0 && fd < MAX_TRACK_FDS && fake_touch_fd[fd]);
+    /* Match real tsc2007/ak4187 char device semantics: deliver one 6-byte ts_data frame per read(). */
+    size_t req = (is_touch && count > 6) ? 6 : count;
+    ssize_t r = real_read(fd, buf, req);
+    if (g_touch_verbose && is_touch) {
+        static int diag_reads = 0;
+        if (diag_reads < 16) {
+            int saved_errno = errno;
+            diag_reads++;
+            if (r >= 6 && buf) {
+                const unsigned char *b = (const unsigned char *)buf;
+                int tx = (int)b[2] | ((int)b[3] << 8);
+                int ty = (int)b[4] | ((int)b[5] << 8);
+                tlog("touch: rbp_read fd=%d req=%u got=%d flag=%u x=%d y=%d\n",
+                     fd, (unsigned)count, (int)r, (unsigned)b[0], tx, ty);
+            } else {
+                tlog("touch: rbp_read fd=%d req=%u got=%d errno=%d\n",
+                     fd, (unsigned)count, (int)r, saved_errno);
+            }
+            errno = saved_errno;
+        }
+    }
+    return r;
 }
+
+int dup(int oldfd)
+{
+    int n = (int)syscall(SYS_dup, oldfd);
+    if (n >= 0) {
+        pthread_mutex_lock(&g_touch_lock);
+        copy_tracked_fd_locked(oldfd, n);
+        pthread_mutex_unlock(&g_touch_lock);
+    }
+    return n;
+}
+
+int dup2(int oldfd, int newfd)
+{
+    int n = (int)syscall(SYS_dup2, oldfd, newfd);
+    if (n >= 0) {
+        pthread_mutex_lock(&g_touch_lock);
+        copy_tracked_fd_locked(oldfd, n);
+        pthread_mutex_unlock(&g_touch_lock);
+    }
+    return n;
+}
+
+#ifdef SYS_dup3
+int dup3(int oldfd, int newfd, int flags)
+{
+    int n = (int)syscall(SYS_dup3, oldfd, newfd, flags);
+    if (n >= 0) {
+        pthread_mutex_lock(&g_touch_lock);
+        copy_tracked_fd_locked(oldfd, n);
+        pthread_mutex_unlock(&g_touch_lock);
+    }
+    return n;
+}
+#endif
 
 int close(int fd)
 {
     if (fd >= 0 && fd < MAX_TRACK_FDS) {
+        pthread_mutex_lock(&g_touch_lock);
         is_gpio_fd[fd] = 0;
-        fake_touch_fd[fd] = 0;
+        release_touch_fd_locked(fd);
+        pthread_mutex_unlock(&g_touch_lock);
     }
     return real_close(fd);
 }
@@ -958,6 +1173,13 @@ int ioctl(int fd, unsigned long request, ...)
     }
 
     if (fd >= 0 && fd < MAX_TRACK_FDS && fake_touch_fd[fd]) {
+        if (g_touch_verbose) {
+            static int diag_ioctls = 0;
+            if (diag_ioctls < 8) {
+                diag_ioctls++;
+                tlog("touch: rbp_ioctl fd=%d req=0x%lx\n", fd, request);
+            }
+        }
         unsigned long type = (request >> 8) & 0xff;
         if (type == 0x6a || type == 0x6b)
             return 0;

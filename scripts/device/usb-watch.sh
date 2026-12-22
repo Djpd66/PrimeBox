@@ -42,7 +42,7 @@ EJECT_REQ=/tmp/dualboot_eject_req
 EJECTED_FILE=/tmp/dualboot_ejected
 STATE_FILE=/tmp/dualboot_usb_state
 BUSES="${USBWATCH_BUSES:-3 4}"
-POLL="${USBWATCH_POLL:-1}"
+POLL="${USBWATCH_POLL:-0.25}"
 TIMEOUT_BIN=/data/timeout
 
 log() { echo "$(date '+%F %T' 2>/dev/null || echo 'now') $$ $*" >> "$LOG"; }
@@ -100,15 +100,47 @@ slot_ch_mnt() { [ "$1" = "2" ] && echo "$CH_MNT2" || echo "$CH_MNT1"; }
 slot_fifo() { [ "$1" = "2" ] && echo "$FIFO2" || echo "$FIFO1"; }
 slot_fifo_name() { [ "$1" = "2" ] && echo "udev_usb2" || echo "udev_usb1"; }
 
+CACHED_RBP_PID=""
+
 rbp_pid() {
-  ps w 2>/dev/null | awk '/\/root\/pdj\/rbp/ && !/sh -c/ && !/strace/ && !/awk/ {print $1; exit}'
+  # Fast O(1) cache check before scanning all of /proc
+  if [ -n "$CACHED_RBP_PID" ] && [ -r "/proc/$CACHED_RBP_PID/cmdline" ]; then
+    if tr '\0' ' ' < "/proc/$CACHED_RBP_PID/cmdline" 2>/dev/null | grep -q '/root/pdj/rbp'; then
+      echo "$CACHED_RBP_PID"
+      return 0
+    fi
+  fi
+  for p in /proc/[0-9]*; do
+    [ -r "$p/cmdline" ] || continue
+    if tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -q '/root/pdj/rbp'; then
+      CACHED_RBP_PID="${p#/proc/}"
+      echo "$CACHED_RBP_PID"
+      return 0
+    fi
+  done
+  for p in /proc/[0-9]*; do
+    if ls -l "$p/fd" 2>/dev/null | grep -qE 'udev_usb1|udev_usb2'; then
+      CACHED_RBP_PID="${p#/proc/}"
+      echo "$CACHED_RBP_PID"
+      return 0
+    fi
+  done
+  CACHED_RBP_PID=$(ps w 2>/dev/null | awk '/\/root\/pdj\/rbp/ && !/sh -c/ && !/strace/ && !/awk/ {print $1; exit}')
+  [ -n "$CACHED_RBP_PID" ] && echo "$CACHED_RBP_PID"
 }
 
 fifo_is_open_by_rbp() {
   fname=$1
   rp=$(rbp_pid)
-  [ -n "$rp" ] || return 1
-  ls -l "/proc/$rp/fd" 2>/dev/null | grep -q "$fname"
+  if [ -n "$rp" ] && ls -l "/proc/$rp/fd" 2>/dev/null | grep -q "$fname"; then
+    return 0
+  fi
+  for p in /proc/[0-9]*; do
+    if ls -l "$p/fd" 2>/dev/null | grep -q "$fname"; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 # Check whether any partition of $1 is a core OS mount (/, /data, /boot, /usr, /var)
@@ -196,9 +228,9 @@ find_partition() {
     pname=${pdir##*/}
     [ -b "/dev/$pname" ] || continue
     sz=$(cat "$pdir/size" 2>/dev/null || echo 0)
-    # size is in 512B sectors; 65536 = 32 MB
+    # Use awk for sector math: 4TB GPT = ~7.8e9 sectors, which overflows 32-bit ash ints
     case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
-    if [ "$sz" -lt 65536 ]; then
+    if awk -v s="$sz" 'BEGIN { exit !(s+0 < 65536) }'; then
       continue
     fi
     em=$(existing_mount_of "$pname")
@@ -206,7 +238,7 @@ find_partition() {
       rb_part="$pname"
       break
     fi
-    if [ "$sz" -gt "$best_size" ]; then
+    if awk -v s="$sz" -v b="$best_size" 'BEGIN { exit !(s+0 > b+0) }'; then
       best_size="$sz"
       best_part="$pname"
     fi
@@ -370,7 +402,9 @@ attach_slot() {
   part=$(find_partition "$dev") || { log "attach[usb$slot]: no usable partition on $dev"; return 1; }
 
   mkdir -p "$mnt"
+  was_mounted=0
   if mountpoint -q "$mnt" 2>/dev/null; then
+    was_mounted=1
     log "attach[usb$slot]: $mnt already mounted (refreshing bind)"
   else
     mount_part_with_fallback "$part" "$mnt" || return 1
@@ -385,8 +419,13 @@ attach_slot() {
     log "attach[usb$slot]: chroot bind ok ($ch_mnt)"
   fi
 
-  if notify_slot "$slot" "umount $mnt"; then
-    sleep 0.25
+  # Fast path: skip redundant umount+wait on clean first attach
+  if [ "$was_mounted" -eq 1 ]; then
+    if notify_slot "$slot" "umount $mnt"; then
+      sleep 0.1
+      notify_slot "$slot" "mount $mnt" && return 0
+    fi
+  else
     if notify_slot "$slot" "mount $mnt"; then
       return 0
     fi
@@ -395,15 +434,10 @@ attach_slot() {
   return 2
 }
 
-detach_slot() {
+detach_finish_slot() {
   slot=$1
   mnt=$(slot_mnt "$slot")
   ch_mnt=$(slot_ch_mnt "$slot")
-
-  log "detach[usb$slot]: notifying rbp & flushing"
-  notify_slot "$slot" "umount $mnt" >/dev/null 2>&1 || true
-  sleep 0.6
-  sync
   if mountpoint -q "$ch_mnt" 2>/dev/null; then
     umount "$ch_mnt" 2>/dev/null || umount -l "$ch_mnt" 2>/dev/null || true
     log "detach[usb$slot]: unmounted $ch_mnt"
@@ -414,6 +448,26 @@ detach_slot() {
   fi
   rmdir "$ch_mnt" 2>/dev/null || true
   rmdir "$mnt" 2>/dev/null || true
+}
+
+detach_slot() {
+  slot=$1
+  mnt=$(slot_mnt "$slot")
+  log "detach[usb$slot]: notifying rbp & flushing"
+  notify_slot "$slot" "umount $mnt" >/dev/null 2>&1 || true
+  sleep 0.25
+  sync
+  detach_finish_slot "$slot"
+}
+
+detach_both_slots() {
+  log "detach[usb1+usb2]: notifying rbp & single batched flush"
+  notify_slot 1 "umount $MNT1" >/dev/null 2>&1 || true
+  notify_slot 2 "umount $MNT2" >/dev/null 2>&1 || true
+  sleep 0.25
+  sync
+  detach_finish_slot 1
+  detach_finish_slot 2
 }
 
 write_state() {
@@ -441,15 +495,31 @@ EOF
 
 run() {
   log "=== usb-watch run: mode=$WATCH_MODE chroot=$CHROOT timeout_mode=$TIMEOUT_MODE poll=${POLL}s ==="
-  cur1=""; notif1=0; fail1_ts=""
-  cur2=""; notif2=0; fail2_ts=""
+  cur1=""; notif1=0; fail1_ts=""; fail1_cnt=0
+  cur2=""; notif2=0; fail2_ts=""; fail2_cnt=0
+  last_state_sig=""
+  last_devs=""
   last_rbp=$(rbp_pid)
   : > "$EJECTED_FILE" 2>/dev/null || true
   rm -f "$EJECT_REQ" 2>/dev/null || true
 
   while :; do
+    # Allow slow spin-up HDDs (e.g. 4TB 2.5"/3.5") to retry every ~8s instead of permanent skip
+    if [ -n "$fail1_ts" ]; then
+      fail1_cnt=$((fail1_cnt + 1))
+      if [ "$fail1_cnt" -ge 32 ]; then fail1_ts=""; fail1_cnt=0; fi
+    fi
+    if [ -n "$fail2_ts" ]; then
+      fail2_cnt=$((fail2_cnt + 1))
+      if [ "$fail2_cnt" -ge 32 ]; then fail2_ts=""; fail2_cnt=0; fi
+    fi
+
     all_devs=$(list_storage_devs | tr '\n' ' ')
-    prune_ejected "$all_devs"
+    if [ "$all_devs" != "$last_devs" ]; then
+      prune_ejected "$all_devs"
+      fail1_ts=""; fail1_cnt=0; fail2_ts=""; fail2_cnt=0
+      last_devs="$all_devs"
+    fi
     rbp=$(rbp_pid)
 
     # Handle physical Media Eject / CLI eject requests
@@ -459,6 +529,7 @@ run() {
       [ -n "$req" ] || req="toggle"
       log "eject request received: '$req' (cur1='$cur1' cur2='$cur2')"
       write_state "$cur1" "$notif1" "$cur2" "$notif2" 0 1
+      last_state_sig=""
 
       case "$req" in
         1)
@@ -492,17 +563,27 @@ run() {
           fi
           ;;
         all)
-          if [ -n "$cur1" ]; then detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0; fi
-          if [ -n "$cur2" ]; then detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0; fi
+          if [ -n "$cur1" ] && [ -n "$cur2" ]; then
+            detach_both_slots
+            mark_ejected "$cur1"; mark_ejected "$cur2"
+            cur1=""; notif1=0; cur2=""; notif2=0
+          elif [ -n "$cur1" ]; then
+            detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0
+          elif [ -n "$cur2" ]; then
+            detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0
+          fi
           ;;
         toggle|*)
-          if [ -n "$cur1" ] || [ -n "$cur2" ]; then
-            # Safely unmount ALL active drives so user can pull USB/SD safely
+          if [ -n "$cur1" ] && [ -n "$cur2" ]; then
+            detach_both_slots
+            mark_ejected "$cur1"; mark_ejected "$cur2"
+            cur1=""; notif1=0; cur2=""; notif2=0
+            log "eject: all active drives safely unmounted (batched)"
+          elif [ -n "$cur1" ] || [ -n "$cur2" ]; then
             if [ -n "$cur1" ]; then detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0; fi
             if [ -n "$cur2" ]; then detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0; fi
             log "eject: all active drives safely unmounted"
           else
-            # Pressing Eject again when nothing is mounted re-mounts connected drives
             : > "$EJECTED_FILE" 2>/dev/null || true
             fail1_ts=""; fail2_ts=""
             log "eject: remount enabled for connected drives"
@@ -527,85 +608,84 @@ run() {
 
     # Re-notify existing mounted slots if rbp restarted
     if [ -n "$rbp" ] && [ "$rbp" != "$last_rbp" ]; then
-      sleep 2
+      sleep 1
       if [ -n "$cur1" ]; then notif1=0; fi
       if [ -n "$cur2" ]; then notif2=0; fi
       log "rbp restarted ($last_rbp -> $rbp), scheduling re-notify"
     fi
 
-    # Build ordered list of free, non-ejected candidates: Rekordbox drives first!
-    rb_cands=""
-    other_cands=""
-    for d in $all_devs; do
-      [ "$d" = "$cur1" ] && continue
-      [ "$d" = "$cur2" ] && continue
-      is_ejected "$d" && continue
-      if has_rekordbox_hint "$d"; then
-        rb_cands="$rb_cands $d"
-      else
-        other_cands="$other_cands $d"
-      fi
-    done
-    cands="$rb_cands $other_cands"
-
-    # Fill empty slot 1
-    if [ -z "$cur1" ]; then
-      for d in $cands; do
-        [ "$d" = "$cur2" ] && continue
-        [ "$d" = "$fail1_ts" ] && continue
-        log "attach[usb1]: trying $d (mode=$WATCH_MODE)"
-        attach_slot 1 "$d"
-        rc=$?
-        if [ $rc -eq 0 ]; then
-          cur1="$d"; notif1=1; fail1_ts=""
-          break
-        elif [ $rc -eq 2 ]; then
-          cur1="$d"; notif1=0; fail1_ts=""
-          break
-        else
-          # Back off for this device until next unplug/remount so we don't block other drives
-          fail1_ts="$d"
-        fi
-      done
-    fi
-
-    # Fill empty slot 2
-    if [ -z "$cur2" ]; then
-      for d in $cands; do
+    # Only scan candidate drives when at least one slot is empty
+    if [ -z "$cur1" ] || [ -z "$cur2" ]; then
+      rb_cands=""
+      other_cands=""
+      for d in $all_devs; do
         [ "$d" = "$cur1" ] && continue
-        [ "$d" = "$fail2_ts" ] && continue
-        log "attach[usb2]: trying $d (mode=$WATCH_MODE)"
-        attach_slot 2 "$d"
-        rc=$?
-        if [ $rc -eq 0 ]; then
-          cur2="$d"; notif2=1; fail2_ts=""
-          break
-        elif [ $rc -eq 2 ]; then
-          cur2="$d"; notif2=0; fail2_ts=""
-          break
+        [ "$d" = "$cur2" ] && continue
+        is_ejected "$d" && continue
+        if has_rekordbox_hint "$d"; then
+          rb_cands="$rb_cands $d"
         else
-          fail2_ts="$d"
+          other_cands="$other_cands $d"
         fi
       done
+      cands="$rb_cands $other_cands"
+
+      # Fill empty slot 1
+      if [ -z "$cur1" ]; then
+        for d in $cands; do
+          [ "$d" = "$cur2" ] && continue
+          [ "$d" = "$fail1_ts" ] && continue
+          log "attach[usb1]: trying $d (mode=$WATCH_MODE)"
+          attach_slot 1 "$d"
+          rc=$?
+          if [ $rc -eq 0 ]; then
+            cur1="$d"; notif1=1; fail1_ts=""
+            break
+          elif [ $rc -eq 2 ]; then
+            cur1="$d"; notif1=0; fail1_ts=""
+            break
+          else
+            fail1_ts="$d"
+          fi
+        done
+      fi
+
+      # Fill empty slot 2
+      if [ -z "$cur2" ]; then
+        for d in $cands; do
+          [ "$d" = "$cur1" ] && continue
+          [ "$d" = "$fail2_ts" ] && continue
+          log "attach[usb2]: trying $d (mode=$WATCH_MODE)"
+          attach_slot 2 "$d"
+          rc=$?
+          if [ $rc -eq 0 ]; then
+            cur2="$d"; notif2=1; fail2_ts=""
+            break
+          elif [ $rc -eq 2 ]; then
+            cur2="$d"; notif2=0; fail2_ts=""
+            break
+          else
+            fail2_ts="$d"
+          fi
+        done
+      fi
     fi
 
     # Retry pending FIFO notifications when rbp becomes ready
     if [ -n "$cur1" ] && [ "$notif1" -eq 0 ] && [ -n "$rbp" ]; then
-      if notify_slot 1 "umount $MNT1"; then
-        sleep 0.25
-        notify_slot 1 "mount $MNT1" && notif1=1
-      fi
+      notify_slot 1 "mount $MNT1" && notif1=1
     fi
     if [ -n "$cur2" ] && [ "$notif2" -eq 0 ] && [ -n "$rbp" ]; then
-      if notify_slot 2 "umount $MNT2"; then
-        sleep 0.25
-        notify_slot 2 "mount $MNT2" && notif2=1
-      fi
+      notify_slot 2 "mount $MNT2" && notif2=1
     fi
 
     ej_cnt=$(grep -c '.' "$EJECTED_FILE" 2>/dev/null || true)
     [ -n "$ej_cnt" ] || ej_cnt=0
-    write_state "$cur1" "$notif1" "$cur2" "$notif2" "$ej_cnt" 0
+    state_sig="${cur1}|${notif1}|${cur2}|${notif2}|${ej_cnt}"
+    if [ "$state_sig" != "$last_state_sig" ]; then
+      write_state "$cur1" "$notif1" "$cur2" "$notif2" "$ej_cnt" 0
+      last_state_sig="$state_sig"
+    fi
     last_rbp=$rbp
     sleep "$POLL"
   done

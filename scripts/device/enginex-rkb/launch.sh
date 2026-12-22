@@ -119,9 +119,26 @@ if [ "$DUALBOOT_DEVICE" = "JC11" ]; then
 fi
 
 # Kill any stale DualBoot Engine Prime4 processes from an interrupted run
-for p in $(ps w 2>/dev/null | awk '$0 ~ /[r]oot\/pdj\/[r]bp|[e]db_streamd|[u]sb-watch|[p]owerbtn/ {print $1}'); do
-    kill -9 "$p" 2>/dev/null || true
-done
+# (scan /proc/*/cmdline directly because BusyBox ps w can truncate/omit /root/pdj/rbp)
+kill_runtime_procs() {
+    _sig="${1:--9}"
+    _inc_watch="${2:-1}"
+    for _pdir in /proc/[0-9]*; do
+        _pid="${_pdir#/proc/}"
+        [ "$_pid" = "$$" ] && continue
+        [ -r "$_pdir/cmdline" ] || continue
+        _cmd="$(tr '\0' ' ' < "$_pdir/cmdline" 2>/dev/null || true)"
+        case "$_cmd" in
+            *"/root/pdj/rbp"*|*"edb_streamd"*|*"/powerbtn"*)
+                kill "$_sig" "$_pid" 2>/dev/null || true
+                ;;
+            *"usb-watch"*)
+                [ "$_inc_watch" = "1" ] && kill "$_sig" "$_pid" 2>/dev/null || true
+                ;;
+        esac
+    done
+}
+kill_runtime_procs -9 1
 
 FIX_DEV=$(pick_asset fix-dev.sh)
 USB_WATCH=$(pick_asset usb-watch.sh)
@@ -231,9 +248,7 @@ cleanup() {
     if [ -n "${POWERBTN_PID:-}" ] && kill -0 "$POWERBTN_PID" 2>/dev/null; then
         kill -TERM "$POWERBTN_PID" 2>/dev/null || true
     fi
-    for p in $(ps w | awk '$0 ~ /[r]oot\/pdj\/[r]bp|[e]db_streamd|[p]owerbtn/ {print $1}'); do
-        kill -9 "$p" 2>/dev/null || true
-    done
+    kill_runtime_procs -9 0
     sync
     for s in usb1 usb2; do
         mountpoint -q "$CHROOT_DIR/media/$s/sda1" && { umount "$CHROOT_DIR/media/$s/sda1" 2>/dev/null || umount -l "$CHROOT_DIR/media/$s/sda1" 2>/dev/null || true; }

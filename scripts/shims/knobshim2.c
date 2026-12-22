@@ -710,6 +710,160 @@ static struct prime4_fx_ui p4_fx = {
      0xFF, 0, 0, 0
 };
 
+/* ---- Prime 4 (JC11) Performance Pad Mode / Bank / RGB LED State ---- */
+enum p4_pad_mode {
+     PAD_MODE_HOTCUE   = 0, /* note 11: HOT CUE / GATE CUE */
+     PAD_MODE_LOOP     = 1, /* note 12: BEAT LOOP / SAVED LOOP */
+     PAD_MODE_SLIPLOOP = 2, /* note 13: SLIP LOOP (ROLL) / RELEASE FX */
+     PAD_MODE_BEATJUMP = 3, /* note 14: BEAT JUMP (SLICER) / SAMPLER */
+};
+
+struct p4_rgb {
+     uint8_t r, g, b;
+};
+
+/* Saturated hues (zero off-channels where possible so Prime 4 silicone pads
+ * never wash out to white). [mode 0..3][bank 0..1][0=idle, 1=active/held] */
+static const struct p4_rgb k_pad_palette[4][2][2] = {
+     /* 0: HOT CUE -> green | GATE CUE -> cyan-teal */
+     {
+          { {   0,  18,   0 }, {   0, 127,   0 } },
+          { {   0,  16,  20 }, {   0, 110, 127 } },
+     },
+     /* 1: BEAT LOOP -> orange | SAVED LOOP -> yellow */
+     {
+          { {  24,   8,   0 }, { 127,  40,   0 } },
+          { {  24,  22,   0 }, { 127, 110,   0 } },
+     },
+     /* 2: SLIP LOOP -> pure blue | RELEASE FX -> magenta */
+     {
+          { {   0,   0,  28 }, {   0,  32, 127 } },
+          { {  26,   0,  14 }, { 127,   0,  72 } },
+     },
+     /* 3: BEAT JUMP -> violet | SAMPLER -> pure red */
+     {
+          { {  16,   0,  28 }, {  88,   0, 127 } },
+          { {  28,   0,   0 }, { 127,   0,   0 } },
+     },
+};
+
+static const char *const k_pad_mode_names[4][2] = {
+     { "HOT CUE",   "GATE CUE"   },
+     { "BEAT LOOP", "SAVED LOOP" },
+     { "SLIP LOOP", "RELEASE FX" },
+     { "BEAT JUMP", "SAMPLER"    },
+};
+
+struct p4_pad_state {
+     int mode;            /* 0..3 */
+     int bank;            /* 0=primary, 1=secondary (double-press or Shift+mode) */
+     uint8_t held_mask;   /* physically held pads bit 0..7 */
+     uint8_t cue_mask;    /* local tracker for triggered Hot Cues (cleared by Shift+pad or Load) */
+     int active_loop_pad; /* -1 or 0..7 last toggled Beat Loop pad */
+};
+
+static struct p4_pad_state p4_pads[2] = {
+     { PAD_MODE_HOTCUE, 0, 0, 0, -1 },
+     { PAD_MODE_HOTCUE, 0, 0, 0, -1 },
+};
+
+static int p4_pad_log_cnt = 0;
+
+static void prime4_sync_pad_leds(int d)
+{
+     if (g_profile != PROF_PRIME4 || !g_enable_led || out_dests_n == 0)
+          return;
+     if (d < 0 || d > 1)
+          return;
+     int ch = g_deck_rch[d];
+     const struct p4_pad_state *st = &p4_pads[d];
+     int mode = st->mode & 3;
+     int bank = st->bank ? 1 : 0;
+
+     /* Mode buttons (notes 11..14): send Note On first for mono LEDs, then RGB */
+     for (int m = 0; m < 4; m++) {
+          int active = (m == mode);
+          struct p4_rgb mc = active ? k_pad_palette[m][bank][1]
+                                    : (struct p4_rgb){ 4, 4, 4 };
+          seq_send_note(ch, 11 + m, active ? (bank ? 64 : 127) : 1);
+          prime4_send_rgb(ch, 11 + m, mc.r, mc.g, mc.b);
+     }
+
+     /* 8 RGB performance pads (notes 15..22), symmetric across both decks */
+     struct p4_rgb idle_c   = k_pad_palette[mode][bank][0];
+     struct p4_rgb active_c = k_pad_palette[mode][bank][1];
+     for (int p = 0; p < 8; p++) {
+          int lit = (st->held_mask & (1u << p)) != 0;
+          if (!lit && bank == 0) {
+               if (mode == PAD_MODE_HOTCUE && (st->cue_mask & (1u << p)))
+                    lit = 1;
+               else if (mode == PAD_MODE_LOOP && st->active_loop_pad == p)
+                    lit = 1;
+          }
+          struct p4_rgb c = lit ? active_c : idle_c;
+          prime4_send_rgb(ch, 15 + p, c.r, c.g, c.b);
+     }
+}
+
+static void prime4_handle_pad_mode_press(int d, int mode, int shift)
+{
+     if (d < 0 || d > 1 || mode < 0 || mode > 3)
+          return;
+     struct p4_pad_state *st = &p4_pads[d];
+     if (shift) {
+          st->bank = (st->mode == mode) ? !st->bank : 1;
+          st->mode = mode;
+     } else if (st->mode == mode) {
+          /* Second press / double-press on active mode toggles secondary bank */
+          st->bank = !st->bank;
+     } else {
+          st->mode = mode;
+          st->bank = 0;
+     }
+     prime4_sync_pad_leds(d);
+     klog("knobshim2: deck%d pad_mode=%s (mode=%d bank=%d shift=%d)\n",
+          d + 1, k_pad_mode_names[st->mode][st->bank], st->mode, st->bank, shift);
+}
+
+static void prime4_handle_pad_event(int d, int pad, int on, int shift)
+{
+     if (d < 0 || d > 1 || pad < 0 || pad > 7)
+          return;
+     struct p4_pad_state *st = &p4_pads[d];
+     if (on) {
+          st->held_mask |= (uint8_t)(1u << pad);
+          if (st->bank == 0) {
+               if (st->mode == PAD_MODE_HOTCUE) {
+                    if (shift)
+                         st->cue_mask &= (uint8_t)~(1u << pad);
+                    else
+                         st->cue_mask |= (uint8_t)(1u << pad);
+               } else if (st->mode == PAD_MODE_LOOP) {
+                    st->active_loop_pad = (st->active_loop_pad == pad) ? -1 : pad;
+               }
+          }
+          if (verbose || p4_pad_log_cnt < 24) {
+               p4_pad_log_cnt++;
+               klog("knobshim2: deck%d pad%d press (mode=%s bank=%d shift=%d key=0x%04x)\n",
+                    d + 1, pad + 1, k_pad_mode_names[st->mode][st->bank],
+                    st->bank, shift, g_keys.k_pad1 + pad);
+          }
+     } else {
+          st->held_mask &= (uint8_t)~(1u << pad);
+     }
+     prime4_sync_pad_leds(d);
+}
+
+static void prime4_reset_deck_pads(int d)
+{
+     if (d < 0 || d > 1)
+          return;
+     p4_pads[d].held_mask = 0;
+     p4_pads[d].cue_mask = 0;
+     p4_pads[d].active_loop_pad = -1;
+     prime4_sync_pad_leds(d);
+}
+
 static unsigned long long now_ms(void);
 
 static void prime4_mark_oled(int screen)
@@ -925,11 +1079,9 @@ static void prime4_hw_init(void)
           prime4_send_rgb(g_deck_rch[1], 2, 0, 64, 127);
           prime4_send_rgb(15, 28, 0, 127, 32);  /* Deck 1 select */
           prime4_send_rgb(15, 29, 0, 64, 127);  /* Deck 2 select */
-          /* Dim pad baseline on both decks */
-          for (int p = 15; p <= 22; p++) {
-               prime4_send_rgb(g_deck_rch[0], p, 16, 48, 16);
-               prime4_send_rgb(g_deck_rch[1], p, 16, 24, 48);
-          }
+          /* Symmetric performance pad & mode button LEDs on both decks */
+          prime4_sync_pad_leds(0);
+          prime4_sync_pad_leds(1);
           seq_send_note(g_deck_rch[0], 10, 1);
           seq_send_note(g_deck_rch[0], 9, 1);
           seq_send_note(g_deck_rch[1], 10, 1);
@@ -1444,10 +1596,21 @@ static void handle_note(int ch, int note, int on)
                if (on && !*p) {
                     *p = 1;
                     send_rx_key(key, OP_PRESS, note_map[i].sch, 0);
-                    if (g_profile == PROF_PRIME4 && g_enable_led &&
-                        (key == g_keys.k_play || key == g_keys.k_cue ||
-                         key == g_keys.k_sync || key == g_keys.k_bfx)) {
-                         seq_send_note(ch, note, 127);
+                    if (g_profile == PROF_PRIME4) {
+                         if (ch == 15 && (note == 1 || note == 2)) {
+                              prime4_reset_deck_pads(note - 1);
+                         } else if (ch == g_deck_rch[0] || ch == g_deck_rch[1]) {
+                              int d = (ch == g_deck_rch[1]) ? 1 : 0;
+                              if (note >= 11 && note <= 14)
+                                   prime4_handle_pad_mode_press(d, note - 11, shift_down);
+                              else if (note >= 15 && note <= 22)
+                                   prime4_handle_pad_event(d, note - 15, 1, shift_down);
+                         }
+                         if (g_enable_led &&
+                             (key == g_keys.k_play || key == g_keys.k_cue ||
+                              key == g_keys.k_sync || key == g_keys.k_bfx)) {
+                              seq_send_note(ch, note, 127);
+                         }
                     }
                     if (verbose || key == g_keys.k_filter || key == g_keys.k_sweep ||
                         key == g_keys.k_bfx || key == g_keys.k_beatprev || key == g_keys.k_beatnext)
@@ -1456,6 +1619,12 @@ static void handle_note(int ch, int note, int on)
                } else if (!on && *p) {
                     *p = 0;
                     send_rx_key(key, OP_RELEASE, note_map[i].sch, 0);
+                    if (g_profile == PROF_PRIME4 &&
+                        (ch == g_deck_rch[0] || ch == g_deck_rch[1]) &&
+                        note >= 15 && note <= 22) {
+                         int d = (ch == g_deck_rch[1]) ? 1 : 0;
+                         prime4_handle_pad_event(d, note - 15, 0, shift_down);
+                    }
                     if (verbose || key == g_keys.k_filter || key == g_keys.k_sweep ||
                         key == g_keys.k_bfx || key == g_keys.k_beatprev || key == g_keys.k_beatnext)
                          klog("knobshim2: ch%d note%d -> 0x%04x release (sch%d)\n",

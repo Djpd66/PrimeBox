@@ -13,15 +13,24 @@ elif [ -x /data/usb-watch.sh ]; then
     sh /data/usb-watch.sh stop 2>/dev/null || true
 fi
 
-for p in $(ps w | awk '$0 ~ /[r]oot\/pdj\/[r]bp|[e]db_streamd|[u]sb-watch|[p]owerbtn/ {print $1}'); do
-    kill -TERM "$p" 2>/dev/null || true
-done
+kill_runtime_procs() {
+    _sig="$1"
+    for _pdir in /proc/[0-9]*; do
+        _pid="${_pdir#/proc/}"
+        [ "$_pid" = "$$" ] && continue
+        [ -r "$_pdir/cmdline" ] || continue
+        _cmd="$(tr '\0' ' ' < "$_pdir/cmdline" 2>/dev/null || true)"
+        case "$_cmd" in
+            *"/root/pdj/rbp"*|*"edb_streamd"*|*"usb-watch"*|*"/powerbtn"*)
+                kill "$_sig" "$_pid" 2>/dev/null || true
+                ;;
+        esac
+    done
+}
 
+kill_runtime_procs -TERM
 sleep 1
-
-for p in $(ps w | awk '$0 ~ /[r]oot\/pdj\/[r]bp|[e]db_streamd|[u]sb-watch|[p]owerbtn/ {print $1}'); do
-    kill -9 "$p" 2>/dev/null || true
-done
+kill_runtime_procs -9
 
 sync
 for d in "${CHROOT_DIR:-}" "${XZ_RUN:-/data/xz-run}" "${RBX3_RUN:-/data/rbx3-run}"; do
