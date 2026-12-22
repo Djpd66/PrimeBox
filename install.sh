@@ -177,7 +177,7 @@ verify_repo_patches() {
     check_file_marker "scripts/device/usb-watch.sh" "timeout_mode" "BusyBox timeout compatibility"
     check_file_marker "scripts/device/enginex-rkb/launch.sh" "powerbtn" "powerbtn launcher hook"
     check_file_marker "scripts/device/enginex-rkb/launch.sh" 'DFB_ROTATE="right"' "Prime 4 portrait rotation (right/270)"
-    check_file_marker "scripts/device/enginex-rkb/stop.sh" "p]owerbtn" "powerbtn stop hook"
+    check_file_marker "scripts/device/enginex-rkb/stop.sh" "powerbtn" "powerbtn stop hook"
     if [ "$PATCH_FAIL" -ne 0 ]; then
         echo "!! Repo files are out of date. Sync the latest repository files before running ./install.sh." >&2
         exit 1
