@@ -483,8 +483,8 @@ fi
 # -----------------------------------------------------------------------------
 # 4. Compile ARM32 soft-float static tools & shims
 # -----------------------------------------------------------------------------
-log "Building static ARM32 test/debug helpers (seqinject2, udplog)..."
-make -s -C "$REPO_ROOT/scripts/shims" seqinject2 udplog
+log "Building static ARM32 helpers (seqinject2, udplog, powerbtn)..."
+make -s -C "$REPO_ROOT/scripts/shims" seqinject2 udplog powerbtn
 
 SHIMS_BUILT=0
 if [ -n "$SHIM_SYSROOT" ]; then
@@ -873,7 +873,8 @@ package_target() {
      "$out/"
   chmod +x "$out/"*.sh
 
-  cp "$REPO_ROOT/scripts/shims/seqinject2" "$REPO_ROOT/scripts/shims/udplog" "$out/"
+  cp "$REPO_ROOT/scripts/shims/seqinject2" "$REPO_ROOT/scripts/shims/udplog" "$REPO_ROOT/scripts/shims/powerbtn" "$out/"
+  chmod 755 "$out/seqinject2" "$out/udplog" "$out/powerbtn"
 
   if [ "$SHIMS_BUILT" -eq 1 ]; then
     cp "$REPO_ROOT/scripts/shims/knobshim2.so" \

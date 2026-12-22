@@ -79,8 +79,8 @@ if [ -z "${DFB_ROTATE:-}" ]; then
             case "$DT_ROT" in
                 0)   DFB_ROTATE="none" ;;
                 180) DFB_ROTATE="180" ;;
-                270) DFB_ROTATE="right" ;;
-                *)   DFB_ROTATE="left" ;;
+                270) DFB_ROTATE="left" ;;
+                *)   DFB_ROTATE="right" ;;
             esac
             ;;
     esac
@@ -119,12 +119,13 @@ if [ "$DUALBOOT_DEVICE" = "JC11" ]; then
 fi
 
 # Kill any stale DualBoot Engine Prime4 processes from an interrupted run
-for p in $(ps w 2>/dev/null | awk '$0 ~ /[r]oot\/pdj\/[r]bp|[e]db_streamd|[u]sb-watch/ {print $1}'); do
+for p in $(ps w 2>/dev/null | awk '$0 ~ /[r]oot\/pdj\/[r]bp|[e]db_streamd|[u]sb-watch|[p]owerbtn/ {print $1}'); do
     kill -9 "$p" 2>/dev/null || true
 done
 
 FIX_DEV=$(pick_asset fix-dev.sh)
 USB_WATCH=$(pick_asset usb-watch.sh)
+POWERBTN_BIN=$(pick_asset powerbtn)
 KNOB_SO=$(pick_asset knobshim2.so)
 AUDIO_SO=$(pick_asset audioshim.so)
 FB_SO=$(pick_asset fbshim-tsc.so)
@@ -227,11 +228,17 @@ cleanup() {
         sleep 0.5
         kill -9 "$EDB_PID" 2>/dev/null || true
     fi
-    for p in $(ps w | awk '$0 ~ /[r]oot\/pdj\/[r]bp|[e]db_streamd/ {print $1}'); do
+    if [ -n "${POWERBTN_PID:-}" ] && kill -0 "$POWERBTN_PID" 2>/dev/null; then
+        kill -TERM "$POWERBTN_PID" 2>/dev/null || true
+    fi
+    for p in $(ps w | awk '$0 ~ /[r]oot\/pdj\/[r]bp|[e]db_streamd|[p]owerbtn/ {print $1}'); do
         kill -9 "$p" 2>/dev/null || true
     done
-    mountpoint -q "$CHROOT_DIR/media/usb1/sda1" && umount -l "$CHROOT_DIR/media/usb1/sda1" 2>/dev/null || true
-    mountpoint -q /media/usb1/sda1 && umount -l /media/usb1/sda1 2>/dev/null || true
+    sync
+    for s in usb1 usb2; do
+        mountpoint -q "$CHROOT_DIR/media/$s/sda1" && { umount "$CHROOT_DIR/media/$s/sda1" 2>/dev/null || umount -l "$CHROOT_DIR/media/$s/sda1" 2>/dev/null || true; }
+        mountpoint -q "/media/$s/sda1" && { umount "/media/$s/sda1" 2>/dev/null || umount -l "/media/$s/sda1" 2>/dev/null || true; }
+    done
     systemctl start edisksd.service 2>/dev/null || true
 }
 
@@ -264,11 +271,19 @@ chroot "$CHROOT_DIR" env \
     JOG_PPR="${JOG_PPR:-512}" \
     JOG_VERBOSE="${JOG_VERBOSE:-0}" \
     TEMPO_VERBOSE="${TEMPO_VERBOSE:-0}" \
-    TOUCH_VERBOSE="${TOUCH_VERBOSE:-0}" \
+    TOUCH_VERBOSE="${TOUCH_VERBOSE:-1}" \
     LD_PRELOAD=/usr/lib/fbshim.so:/usr/lib/audioshim.so:/usr/lib/knobshim.so \
     /lib/ld-linux.so.3 /root/pdj/rbp $RBP_NET_FLAG </dev/null >/data/rbp-p.log 2>&1 &
 RBP_PID=$!
 log_line "launched rbp (pid=$RBP_PID, net_flag=${RBP_NET_FLAG:-autoip})"
+
+# Start rear KEY_POWER button clean-shutdown watcher (Prime 4 / Prime GO)
+POWERBTN_PID=""
+if [ -x "$POWERBTN_BIN" ]; then
+    nohup "$POWERBTN_BIN" >/dev/null 2>&1 &
+    POWERBTN_PID=$!
+    log_line "powerbtn watcher started (pid=$POWERBTN_PID, bin=$POWERBTN_BIN)"
+fi
 
 # Wait briefly for udev_usb1 FIFO to open, then start usb-watch
 for _ in $(seq 1 30); do

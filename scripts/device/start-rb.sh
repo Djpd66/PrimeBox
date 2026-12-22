@@ -48,8 +48,8 @@ if [ -z "$DFB_ROTATE" ]; then
             case "$DT_ROT" in
                 0)   DFB_ROTATE="none" ;;
                 180) DFB_ROTATE="180" ;;
-                270) DFB_ROTATE="right" ;;
-                *)   DFB_ROTATE="left" ;;
+                270) DFB_ROTATE="left" ;;
+                *)   DFB_ROTATE="right" ;;
             esac
             ;;
     esac

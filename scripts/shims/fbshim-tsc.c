@@ -615,6 +615,8 @@ static void *reader_thread(void *arg)
     int slot_x[MAX_MT_SLOTS];
     int slot_y[MAX_MT_SLOTS];
     int last_flag = 0, last_x = 0, last_y = 0;
+    int diag_events = 0;
+    int diag_errs = 0;
     (void)arg;
 
     memset(slot_down, 0, sizeof(slot_down));
@@ -626,6 +628,11 @@ static void *reader_thread(void *arg)
         if (n != (ssize_t)sizeof(ev)) {
             if (n < 0 && (errno == EINTR || errno == EAGAIN))
                 continue;
+            if (diag_errs < 5) {
+                tlog("touch: evdev read n=%d expected=%d errno=%d\n",
+                     (int)n, (int)sizeof(ev), errno);
+                diag_errs++;
+            }
             real_close(evfd);
             evfd = -1;
             while (evfd < 0) {
@@ -635,10 +642,16 @@ static void *reader_thread(void *arg)
             }
             continue;
         }
+        if (diag_events < 12) {
+            tlog("touch: raw_ev type=%u code=%u val=%d\n",
+                 (unsigned)ev.type, (unsigned)ev.code, (int)ev.value);
+            diag_events++;
+        }
         switch (ev.type) {
         case EV_ABS:
             if (ev.code == ABS_MT_SLOT) {
-                cur_slot = ev.value;
+                if (ev.value >= 0 && ev.value < MAX_MT_SLOTS)
+                    cur_slot = ev.value;
             } else if (ev.code == ABS_MT_X) {
                 mt_seen = 1;
                 if (cur_slot >= 0 && cur_slot < MAX_MT_SLOTS)
@@ -656,8 +669,12 @@ static void *reader_thread(void *arg)
                             active_slot = cur_slot;
                     } else {
                         slot_down[cur_slot] = 0;
-                        if (cur_slot == active_slot)
+                        if (cur_slot == active_slot) {
                             active_slot = -1;
+                            for (int s = 0; s < MAX_MT_SLOTS; s++) {
+                                if (slot_down[s]) { active_slot = s; break; }
+                            }
+                        }
                     }
                 }
             } else if (ev.code == ABS_X) {
@@ -673,18 +690,21 @@ static void *reader_thread(void *arg)
         case EV_SYN:
             if (ev.code == SYN_REPORT) {
                 int cur_flag = 0;
-                if (mt_seen) {
-                    if (active_slot >= 0 && slot_down[active_slot]) {
-                        cur_flag = 1;
-                        rx = slot_x[active_slot];
-                        ry = slot_y[active_slot];
+                if (active_slot >= 0 && slot_down[active_slot]) {
+                    cur_flag = 1;
+                    rx = slot_x[active_slot];
+                    ry = slot_y[active_slot];
+                } else if (btn_touch_down) {
+                    cur_flag = 1;
+                    if (mt_seen && cur_slot >= 0 && cur_slot < MAX_MT_SLOTS) {
+                        rx = slot_x[cur_slot];
+                        ry = slot_y[cur_slot];
                     } else {
-                        cur_flag = 0;
+                        rx = st_x;
+                        ry = st_y;
                     }
                 } else {
-                    cur_flag = btn_touch_down;
-                    rx = st_x;
-                    ry = st_y;
+                    cur_flag = 0;
                 }
 
                 int lx, ly;
@@ -698,7 +718,7 @@ static void *reader_thread(void *arg)
                     } else {
                         push_touch(cur_flag, lx, ly);
                     }
-                    if (g_touch_verbose) {
+                    if (g_touch_verbose || cur_flag != last_flag) {
                         tlog("touch: raw=(%d,%d) flag=%d -> out=(%d,%d)\n",
                              rx, ry, cur_flag, lx, ly);
                     }

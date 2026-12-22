@@ -40,7 +40,7 @@ if [ -z "$DFB_ROTATE" ]; then
     VSZ=$(cat /sys/class/graphics/fb0/virtual_size 2>/dev/null)
     case "$VSZ" in
         1280,*) DFB_ROTATE="none" ;;
-        *)      DFB_ROTATE="left" ;;
+        *)      DFB_ROTATE="right" ;;
     esac
 fi
 export DFB_ROTATE

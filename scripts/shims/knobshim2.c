@@ -1159,6 +1159,29 @@ static int shift_down = 0;
 
 /* ---------- event handlers ---------- */
 
+static void request_usb_eject(const char *cmd)
+{
+     int fd = (int)syscall(SYS_openat, AT_FDCWD, "/tmp/dualboot_eject_req",
+                           O_WRONLY | O_CREAT | O_TRUNC, 0666);
+     if (fd >= 0) {
+          size_t len = strlen(cmd);
+          (void)real_write(fd, cmd, len);
+          (void)real_write(fd, "\n", 1);
+          real_close(fd);
+          klog("knobshim2: media eject request -> %s\n", cmd);
+     } else {
+          klog("knobshim2: failed to write /tmp/dualboot_eject_req (errno=%d)\n", errno);
+     }
+}
+
+static int has_usb_slot_rb(int slot)
+{
+     const char *p = (slot == 2)
+          ? "/media/usb2/sda1/PIONEER/rekordbox/export.pdb"
+          : "/media/usb1/sda1/PIONEER/rekordbox/export.pdb";
+     return access(p, F_OK) == 0;
+}
+
 static int source_menu_with_usb1(void)
 {
      uint32_t mode = (g_model == MODEL_XZ)
@@ -1166,7 +1189,7 @@ static int source_menu_with_usb1(void)
           : *(volatile uint32_t *)0x326f8b8;
      if (mode != 12)   /* browseMode != 12 (Source screen) */
           return 0;
-     if (access("/media/usb1/sda1/PIONEER/rekordbox/export.pdb", F_OK) != 0)
+     if (!has_usb_slot_rb(1) && !has_usb_slot_rb(2))
           return 0;
      return 1;
 }
@@ -1274,12 +1297,27 @@ static void handle_note(int ch, int note, int on)
 
      update_mixer_note(ch, note, on);
 
+     /* Prime 4 physical Media Eject button (ch 15 note 20):
+      *   Eject         -> safely unmount all active USB/SATA/SD drives (or remount if ejected)
+      *   Shift + Eject -> Rekordbox Menu (k_menu) */
+     if (g_profile == PROF_PRIME4 && ch == 15 && note == 20) {
+          if (shift_down) {
+               send_rx_key(g_keys.k_menu, on ? OP_PRESS : OP_RELEASE, CH_GLOBAL, 0);
+          } else if (on) {
+               request_usb_eject("toggle");
+               if (g_enable_led)
+                    seq_send_note(15, 20, 64);
+          }
+          return;
+     }
+
      if (ch == 15 && (note == 4 || note == 6)) {
           if (source_menu_with_usb1()) {
-               send_rx_key(g_keys.k_usb1, on ? OP_PRESS : OP_RELEASE, CH_BROWSE_SIDE, 0);
+               int key = has_usb_slot_rb(1) ? g_keys.k_usb1 : g_keys.k_usb2;
+               send_rx_key(key, on ? OP_PRESS : OP_RELEASE, CH_BROWSE_SIDE, 0);
                if (verbose)
-                    klog("knobshim2: ch15 note%d %s -> USB1 select 0x%04x\n",
-                         note, on ? "on" : "off", g_keys.k_usb1);
+                    klog("knobshim2: ch15 note%d %s -> USB select 0x%04x\n",
+                         note, on ? "on" : "off", key);
                return;
           }
      }
@@ -1755,7 +1793,8 @@ static void build_maps(void)
      add_note(15, 7,  g_keys.k_browse, CH_GLOBAL);
      add_note(15, 8,  g_keys.k_taglist, CH_GLOBAL);
      add_note(15, 19, g_keys.k_info, CH_GLOBAL);
-     add_note(15, 20, g_keys.k_menu, CH_GLOBAL);
+     if (g_profile != PROF_PRIME4)
+          add_note(15, 20, g_keys.k_menu, CH_GLOBAL);
      add_note(15, 1,  g_keys.k_load, 1);
      add_note(15, 2,  g_keys.k_load, 2);
      add_abs(15, 14, g_keys.k_xfader, CH_GLOBAL);
@@ -1945,72 +1984,125 @@ void _ZN3uif13IPowerManager15removePermitterEPNS_21IAutoStandbyPermitterE(void *
 void _ZN3uif13IPowerManager12reqStandbyOnEv(void *this) { (void)this; }
 void _ZN3uif13IPowerManager16prepareToStandyEv(void *this) { (void)this; }
 
+static void read_usb_state_flags(int *mounted_cnt, int *ejecting)
+{
+     int fd = real_open("/tmp/dualboot_usb_state", O_RDONLY);
+     if (fd < 0)
+          return;
+     char buf[256];
+     ssize_t n = real_read(fd, buf, sizeof(buf) - 1);
+     real_close(fd);
+     if (n <= 0)
+          return;
+     buf[n] = '\0';
+     char *pm = strstr(buf, "mounted=");
+     if (pm && mounted_cnt)
+          *mounted_cnt = db_atoi(pm + 8);
+     char *pe = strstr(buf, "ejecting=");
+     if (pe && ejecting)
+          *ejecting = db_atoi(pe + 9);
+}
+
 static void *usb_auto_thread(void *arg)
 {
      (void)arg;
-     int last_mounted = 0;
+     int last_m1 = 0;
+     int last_m2 = 0;
+     int last_led = -1;
+     int tick = 0;
      for (;;) {
-          usleep(150000);
+          usleep(200000);
+          tick++;
           if (!get_key_manager())
                continue;
 
-          int mounted = access("/media/usb1/sda1/PIONEER/rekordbox/export.pdb", F_OK) == 0;
+          int m1 = has_usb_slot_rb(1);
+          int m2 = has_usb_slot_rb(2);
+
+          if (g_profile == PROF_PRIME4 && g_enable_led && (tick % 2) == 0) {
+               int state_cnt = (m1 ? 1 : 0) + (m2 ? 1 : 0);
+               int ejecting = 0;
+               read_usb_state_flags(&state_cnt, &ejecting);
+               int led_val = ejecting ? (((tick / 2) & 1) ? 127 : 1)
+                                      : (state_cnt > 0 ? 127 : 1);
+               if (led_val != last_led) {
+                    seq_send_note(15, 20, led_val);
+                    last_led = led_val;
+               }
+          }
+
           if (g_model == MODEL_XZ) {
                volatile uint32_t *p_mode = (volatile uint32_t *)0x0224e5f4;
                volatile uint32_t *p_dev  = (volatile uint32_t *)0x0224e5f8;
-               if (mounted && (!last_mounted || (*p_mode == 12 && *p_dev == 0))) {
+               if (m1 && (!last_m1 || (*p_mode == 12 && *p_dev == 0))) {
                     send_rx_key(g_keys.k_usb1, OP_PRESS, CH_BROWSE_SIDE, 0);
                     send_rx_key(g_keys.k_usb1, OP_RELEASE, CH_BROWSE_SIDE, 0);
                     klog("knobshim2: XZ USB1 detected -> sent K_USB1\n");
                }
-               last_mounted = mounted;
+               if (m2 && !last_m2) {
+                    send_rx_key(g_keys.k_usb2, OP_PRESS, CH_BROWSE_SIDE, 0);
+                    send_rx_key(g_keys.k_usb2, OP_RELEASE, CH_BROWSE_SIDE, 0);
+                    klog("knobshim2: XZ USB2 detected -> sent K_USB2\n");
+               }
+               last_m1 = m1;
+               last_m2 = m2;
                continue;
           }
 
-          if (mounted) {
-               volatile uint32_t *p_det_usb1 = (volatile uint32_t *)0x03256888;
-               volatile uint32_t *p_det_usb2 = (volatile uint32_t *)0x03256944;
-               volatile uint32_t *p_media    = (volatile uint32_t *)0x326f8b4;
-               volatile uint32_t *p_mode     = (volatile uint32_t *)0x326f8b8;
-               volatile uint32_t *p_dev      = (volatile uint32_t *)0x326f8bc;
-               volatile uint32_t *p_refresh  = (volatile uint32_t *)0x326e128;
+          volatile uint32_t *p_det_usb1 = (volatile uint32_t *)0x03256888;
+          volatile uint32_t *p_det_usb2 = (volatile uint32_t *)0x03256944;
+          volatile uint32_t *p_media    = (volatile uint32_t *)0x326f8b4;
+          volatile uint32_t *p_mode     = (volatile uint32_t *)0x326f8b8;
+          volatile uint32_t *p_dev      = (volatile uint32_t *)0x326f8bc;
+          volatile uint32_t *p_refresh  = (volatile uint32_t *)0x326e128;
 
-               if (*p_det_usb2 != 0) {
-                    *p_det_usb2 = 0;
-                    *p_refresh = 1;
-               }
-
-               if (*p_det_usb1 == 2) {
-                    if (*p_media != 2) {
-                         *p_media = 2;
-                         *p_refresh = 1;
-                    }
-                    volatile uint32_t *p_caution = (volatile uint32_t *)0x05a191fc;
-                    if (*p_caution != 0) {
-                         *p_caution = 0;
-                    }
-               }
-
-               if (!last_mounted) {
+          if (m1) {
+               if (!last_m1) {
                     *p_det_usb1 = 2;
-                    *p_det_usb2 = 0;
-                    *p_media = 2;
-                    *p_dev = 3;
+                    if (!m2) {
+                         *p_media = 2;
+                         *p_dev = 3;
+                    }
                     *p_refresh = 1;
                     klog("knobshim2: USB1 detected -> registered (dev=3)\n");
-               } else if (*p_mode == 12 && *p_dev == 0) {
-                    *p_media = 2;
-                    *p_dev = 3;
-                    *p_refresh = 1;
+               } else if (*p_det_usb1 == 2) {
+                    volatile uint32_t *p_caution = (volatile uint32_t *)0x05a191fc;
+                    if (*p_caution != 0)
+                         *p_caution = 0;
+                    if (*p_mode == 12 && *p_dev == 0) {
+                         *p_media = 2;
+                         *p_dev = 3;
+                         *p_refresh = 1;
+                    }
                }
-          } else if (last_mounted) {
-               *(volatile uint32_t *)0x03256888 = 0;
-               *(volatile uint32_t *)0x03256944 = 0;
-               *(volatile uint32_t *)0x326f8b4 = 0;
-               *(volatile uint32_t *)0x326e128 = 1;
-               klog("knobshim2: USB removed\n");
+          } else if (last_m1) {
+               *p_det_usb1 = 0;
+               if (!m2)
+                    *p_media = 0;
+               *p_refresh = 1;
+               klog("knobshim2: USB1 removed\n");
           }
-          last_mounted = mounted;
+
+          if (m2) {
+               if (!last_m2) {
+                    *p_det_usb2 = 2;
+                    if (!m1) {
+                         *p_media = 2;
+                         *p_dev = 4;
+                    }
+                    *p_refresh = 1;
+                    klog("knobshim2: USB2 detected -> registered (dev=4)\n");
+               }
+          } else if (last_m2) {
+               *p_det_usb2 = 0;
+               if (!m1)
+                    *p_media = 0;
+               *p_refresh = 1;
+               klog("knobshim2: USB2 removed\n");
+          }
+
+          last_m1 = m1;
+          last_m2 = m2;
      }
      return NULL;
 }

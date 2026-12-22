@@ -11,7 +11,7 @@ index 9aa25b4..7bf8feb 100644
  	fbdev.c			\
  	fbdev_surface_pool.c	\
 diff --git a/systems/fbdev/fbdev.c b/systems/fbdev/fbdev.c
-index d6c93a5..6ca8421 100644
+index d6c93a5..150754f 100644
 --- a/systems/fbdev/fbdev.c
 +++ b/systems/fbdev/fbdev.c
 @@ -31,6 +31,7 @@
@@ -187,7 +187,30 @@ index d6c93a5..6ca8421 100644
  FBDev *dfb_fbdev = NULL;
  
  /******************************************************************************/
-@@ -500,6 +659,77 @@ system_initialize( CoreDFB *core, void **data )
+@@ -169,6 +328,14 @@ static DFBResult primaryFlipRegion    ( CoreLayer                  *layer,
+                                         CoreSurfaceBufferLock      *lock );
+ 
+ 
++static DFBResult primaryUpdateRegion( CoreLayer                  *layer,
++                                      void                       *driver_data,
++                                      void                       *layer_data,
++                                      void                       *region_data,
++                                      CoreSurface                *surface,
++                                      const DFBRegion            *update,
++                                      CoreSurfaceBufferLock      *lock );
++
+ static DisplayLayerFuncs primaryLayerFuncs = {
+      .LayerDataSize      = primaryLayerDataSize,
+      .RegionDataSize     = primaryRegionDataSize,
+@@ -181,6 +348,7 @@ static DisplayLayerFuncs primaryLayerFuncs = {
+      .SetRegion          = primarySetRegion,
+      .RemoveRegion       = primaryRemoveRegion,
+      .FlipRegion         = primaryFlipRegion,
++     .UpdateRegion       = primaryUpdateRegion,
+ };
+ 
+ /******************************************************************************/
+@@ -500,6 +668,77 @@ system_initialize( CoreDFB *core, void **data )
       dfb_fbdev_var_to_mode( &shared->current_var,
                              &shared->current_mode );
  
@@ -265,7 +288,7 @@ index d6c93a5..6ca8421 100644
       shared->orig_cmap_memory = SHMALLOC( pool_data, 256 * 2 * 4 );
       if (!shared->orig_cmap_memory) {
            ret = D_OOSHM();
-@@ -579,6 +809,15 @@ system_initialize( CoreDFB *core, void **data )
+@@ -579,6 +818,15 @@ system_initialize( CoreDFB *core, void **data )
  
  error:
       if (shared) {
@@ -281,7 +304,7 @@ index d6c93a5..6ca8421 100644
            if (shared->orig_cmap_memory)
                 SHFREE( pool_data, shared->orig_cmap_memory );
  
-@@ -1116,7 +1355,7 @@ primaryInitLayer( CoreLayer                  *layer,
+@@ -1116,7 +1364,7 @@ primaryInitLayer( CoreLayer                  *layer,
       /* fill out the default configuration */
       config->flags      = DLCONF_WIDTH       | DLCONF_HEIGHT |
                            DLCONF_PIXELFORMAT | DLCONF_BUFFERMODE;
@@ -290,7 +313,7 @@ index d6c93a5..6ca8421 100644
       config->width      = dfb_config->mode.width  ? dfb_config->mode.width  : default_mode->xres;
       config->height     = dfb_config->mode.height ? dfb_config->mode.height : default_mode->yres;
  
-@@ -1325,7 +1564,15 @@ primarySetRegion( CoreLayer                  *layer,
+@@ -1325,7 +1573,15 @@ primarySetRegion( CoreLayer                  *layer,
       FBDevShared *shared = dfb_fbdev->shared;
  
       if (updated & CLRCF_SOURCE) {
@@ -307,7 +330,29 @@ index d6c93a5..6ca8421 100644
                 ret = dfb_fbdev_pan( config->source.x, lock->offset / lock->pitch + config->source.y, true );
                 if (ret)
                      return ret;
-@@ -1381,11 +1628,38 @@ primaryFlipRegion( CoreLayer             *layer,
+@@ -1352,6 +1608,21 @@ primarySetRegion( CoreLayer                  *layer,
+ 
+      /* remember configuration */
+      shared->config = *config;
++     {
++          static int _src = 0;
++          if (_src++ < 5) {
++               FILE *_f = fopen( "/tmp/dfbdig.log", "a" );
++               if (_f) {
++                    fprintf( _f, "trace: SetRegion#%d bmode=%d %dx%d fmt=0x%x upd=0x%x off=%lu pitch=%u rot=%d deg=%d\n",
++                             _src, (int)config->buffermode, (int)config->width, (int)config->height,
++                             (unsigned)config->format, (unsigned)updated,
++                             lock ? (unsigned long)lock->offset : 0UL,
++                             lock ? (unsigned)lock->pitch : 0U,
++                             shared->rot_enabled, shared->rot_deg );
++                    fclose( _f );
++               }
++          }
++     }
+ 
+      return DFB_OK;
+ }
+@@ -1381,11 +1652,38 @@ primaryFlipRegion( CoreLayer             *layer,
           !dfb_config->pollvsync_after)
            dfb_screen_wait_vsync( dfb_screens_at(DSCID_PRIMARY) );
  
@@ -351,7 +396,70 @@ index d6c93a5..6ca8421 100644
  
       if ((flags & DSFLIP_WAIT) &&
           (dfb_config->pollvsync_after || !(flags & DSFLIP_ONSYNC)))
-@@ -1556,6 +1830,9 @@ dfb_fbdev_pan( int xoffset, int yoffset, bool onsync )
+@@ -1396,6 +1694,62 @@ primaryFlipRegion( CoreLayer             *layer,
+      return DFB_OK;
+ }
+ 
++static DFBResult
++primaryUpdateRegion( CoreLayer             *layer,
++                     void                  *driver_data,
++                     void                  *layer_data,
++                     void                  *region_data,
++                     CoreSurface           *surface,
++                     const DFBRegion       *update,
++                     CoreSurfaceBufferLock *lock )
++{
++     FBDevShared *shared = dfb_fbdev->shared;
++     static int _uc = 0;
++
++     if (_uc < 5) {
++          FILE *_f = fopen( "/tmp/dfbdig.log", "a" );
++          if (_f) {
++               fprintf( _f, "trace: primaryUpdateRegion#%d bmode=%d sw=%d sh=%d pitch=%u off=%lu rot=%d deg=%d fw=%d fh=%d fp=%d\n",
++                        _uc + 1, (int)shared->config.buffermode,
++                        (int)shared->config.width, (int)shared->config.height,
++                        lock ? (unsigned)lock->pitch : 0U,
++                        lock ? (unsigned long)lock->offset : 0UL,
++                        shared->rot_enabled, shared->rot_deg,
++                        shared->rot_fw, shared->rot_fh, shared->rot_fpitch );
++               fclose( _f );
++          }
++     }
++     _uc++;
++
++     if (shared->rot_enabled && shared->rot_surface && lock && dfb_fbdev->framebuffer_base) {
++          CoreLayerRegionConfig *config = &shared->config;
++          int bpp    = (shared->rot_src_bpp >= 2) ? shared->rot_src_bpp : 2;
++          int sw     = config->width  ? config->width  : (surface ? surface->config.size.w : 0);
++          int sh     = config->height ? config->height : (surface ? surface->config.size.h : 0);
++          int spitch = lock->pitch ? (int)lock->pitch : (sw * bpp);
++          int fw     = shared->rot_fw;
++          int fh     = shared->rot_fh;
++          int fpitch = shared->rot_fpitch;
++          int idx    = (spitch > 0 && sh > 0) ? (int)(lock->offset / (spitch * sh)) : 0;
++
++          if (idx < 0 || idx > 2)
++               idx = 0;
++
++          if (sw > 0 && sh > 0 &&
++              (unsigned long)lock->offset + (unsigned long)spitch * (unsigned long)sh <= (unsigned long)shared->rot_surface_size) {
++               fbdev_rotate_primary( (unsigned char*)shared->rot_surface + lock->offset,
++                                     sw, sh, spitch,
++                                     (unsigned char*)dfb_fbdev->framebuffer_base + idx * fh * fpitch,
++                                     fw, fh, fpitch,
++                                     shared->rot_deg );
++
++               dfb_fbdev_pan( config->source.x, idx * fh + config->source.y, false );
++          }
++     }
++
++     return DFB_OK;
++}
++
+ /** fbdev internal **/
+ 
+ static void
+@@ -1556,6 +1910,9 @@ dfb_fbdev_pan( int xoffset, int yoffset, bool onsync )
  
       var = &shared->current_var;
  
@@ -361,7 +469,7 @@ index d6c93a5..6ca8421 100644
       if (var->xres_virtual < xoffset + var->xres) {
            D_ERROR( "DirectFB/FBDev: xres %d, vxres %d, xoffset %d\n",
                      var->xres, var->xres_virtual, xoffset );
-@@ -1684,20 +1961,17 @@ dfb_fbdev_mode_to_var( const VideoMode           *mode,
+@@ -1684,20 +2041,17 @@ dfb_fbdev_mode_to_var( const VideoMode           *mode,
       else
            var.yoffset = 0;
  
@@ -388,7 +496,7 @@ index d6c93a5..6ca8421 100644
                 break;
  
            case DLBM_BACKSYSTEM:
-@@ -1886,6 +2160,26 @@ dfb_fbdev_test_mode( const VideoMode             *mode,
+@@ -1886,6 +2240,26 @@ dfb_fbdev_test_mode( const VideoMode             *mode,
       if (ret)
            return ret;
  
@@ -415,7 +523,7 @@ index d6c93a5..6ca8421 100644
       /* Enable test mode */
       var.activate = FB_ACTIVATE_TEST;
  
-@@ -1987,24 +2281,36 @@ dfb_fbdev_set_mode( const VideoMode         *mode,
+@@ -1987,24 +2361,36 @@ dfb_fbdev_set_mode( const VideoMode         *mode,
       }
  
  
@@ -463,7 +571,7 @@ index d6c93a5..6ca8421 100644
       shared->current_var = var;
       dfb_fbdev_var_to_mode( &var, &shared->current_mode );
  
-@@ -2699,6 +3005,8 @@ dfb_fbdev_set_rgb332_palette( void )
+@@ -2699,6 +3085,8 @@ dfb_fbdev_set_rgb332_palette( void )
       return ret;
  }
  
@@ -472,7 +580,7 @@ index d6c93a5..6ca8421 100644
  static FusionCallHandlerResult
  fbdev_ioctl_call_handler( int           caller,
                            int           call_arg,
-@@ -2711,6 +3019,8 @@ fbdev_ioctl_call_handler( int           caller,
+@@ -2711,6 +3099,8 @@ fbdev_ioctl_call_handler( int           caller,
       const char cursoroff_str[] = "\033[?1;0;0c";
       const char blankoff_str[] = "\033[9;0]";
  
@@ -481,7 +589,7 @@ index d6c93a5..6ca8421 100644
       if (dfb_config->vt) {
            if (!dfb_config->kd_graphics && call_arg == FBIOPUT_VSCREENINFO)
                 ioctl( dfb_fbdev->vt->fd, KDSETMODE, KD_GRAPHICS );
-@@ -2730,6 +3040,8 @@ fbdev_ioctl_call_handler( int           caller,
+@@ -2730,6 +3120,8 @@ fbdev_ioctl_call_handler( int           caller,
            }
       }
  
