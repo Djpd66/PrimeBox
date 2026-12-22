@@ -293,7 +293,7 @@ Both **XDJ-RX3 (`1280×800`)** and **XDJ-XZ (`800×480`)** render a compact tran
 - **`INT` (padlock icon)**: Engine Prime 4 internal SATA drive — **double-locked** against accidental unmount (refused in both `fbshim-tsc.c` and `usb-watch.sh`, flashes amber `LOCK`).
 - **`+` (collapsible section drawer)**: opens a compact second row for XDJ-RX3/XZ sections without a dedicated Prime 4 hardware key — **`SRC`** (`k_source`), **`INFO`** (`k_info`), **`TAG`** (`k_taglist`), **`LNK`** (`k_link`), **`RB`** (`k_rekordbox`), and **`MIC`** (`k_mic`) — sent via `/tmp/dualboot_hud_cmd` → `knobshim2.c`. Tapping outside or picking a section closes the drawer.
 - **`SET` (gear icon)**: opens Pioneer's native **UTILITY / Settings** menu via `/tmp/dualboot_menu_req` → `knobshim2.c` (`k_menu` long-press) on **both XDJ-RX3 and XDJ-XZ**.
-- Configure in `/data/enginex/rkb/profile`: `DUALBOOT_HUD=1` (`0` to hide) and `DUALBOOT_HUD_POS=top-right` (`top-right`, `top-left`, or `bottom-right`).
+- Configure in `/data/enginex/rkb/profile`: `DUALBOOT_HUD=1` (`0` to hide) and `DUALBOOT_HUD_POS=top-center` (`top-center`, `top-right`, `top-left`, or `bottom-right`).
 
 ---
 

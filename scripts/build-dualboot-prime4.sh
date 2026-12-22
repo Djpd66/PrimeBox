@@ -569,8 +569,10 @@ build_directfb_for_sysroot() {
     grep -q 'primaryUpdateRegion#' systems/fbdev/fbdev.c
     grep -q 'SetRegion#' systems/fbdev/fbdev.c
 
-    # Inject shared on-screen HUD overlay (USB/SD eject w/ internal-SATA lock + Settings button)
-    # for both XDJ-RX3 (1280x800) and XDJ-XZ (800x480) without touching diff hunk offsets.
+    # Inject shared zero-flicker on-screen HUD overlay (USB/SD eject w/ internal-SATA lock +
+    # [+] section drawer + SET Utility button) for both XDJ-RX3 (1280x800) and XDJ-XZ (800x480).
+    # Composites pixels INLINE during fbdev_rotate_primary() BEFORE storing to /dev/fb0 so
+    # single-buffered Prime 4 scanout NEVER flickers and NEVER reads back uncached fb0 MMIO.
     if [ -f "$REPO_ROOT/scripts/shims/dualboot_hud.h" ]; then
       cp -f "$REPO_ROOT/scripts/shims/dualboot_hud.h" systems/fbdev/dualboot_hud.h
       python3 - <<'PYEOF'
@@ -582,32 +584,211 @@ if inc not in src:
     assert anchor in src, "missing anchor extern FBDev *dfb_fbdev"
     src = src.replace(anchor, inc + anchor, 1)
 
-hud_call = "db_hud_draw( dst, fw, fh, fpitch, deg, land_w, land_h, off_x, off_y, out_w, out_h, sw, sh );"
-if hud_call not in src:
+if "db_hud_prepare_overlay(" not in src:
     fs = src.find("fbdev_rotate_primary(")
     assert fs >= 0, "missing fbdev_rotate_primary"
     fe = src.find("\nFBDev *dfb_fbdev", fs)
     assert fe > fs, "missing end of fbdev_rotate_primary"
     body = src[fs:fe]
-    # Fast-path deg==0 1:1 return and deg==0 scaled return
-    body = body.replace(
-        "          return;\n     }\n\n     if (sw != c_sw",
-        "          " + hud_call + "\n          return;\n     }\n\n     if (sw != c_sw",
-        1,
-    )
-    body = body.replace(
-        "          return;\n     }\n\n     for (dy = 0; dy < out_h; dy++) {",
-        "          " + hud_call + "\n          return;\n     }\n\n     for (dy = 0; dy < out_h; dy++) {",
-        1,
-    )
-    end_idx = body.rfind("\n}")
-    assert end_idx > 0, "missing closing brace of fbdev_rotate_primary"
-    body = body[:end_idx] + "\n     " + hud_call + body[end_idx:]
-    assert body.count(hud_call) == 3, f"expected 3 HUD draw hooks, got {body.count(hud_call)}"
+
+    old_tail = """     if (deg == 0 && out_w == sw && out_h == sh && off_x == 0 && off_y == 0) {
+          if (src_bpp == 2) {
+               const unsigned int *lut = dfb_rgb565_lut;
+               for (dy = 0; dy < sh; dy++) {
+                    const unsigned short *srow = (const unsigned short *)(src + dy * spitch);
+                    unsigned int       *drow = (unsigned int *)(dst + dy * fpitch);
+                    for (dx = 0; dx < sw; dx++)
+                         drow[dx] = lut[srow[dx]];
+               }
+          } else {
+               size_t row_bytes = (size_t)sw * 4;
+               if ((size_t)spitch == row_bytes && (size_t)fpitch == row_bytes) {
+                    memcpy( dst, src, (size_t)sh * row_bytes );
+               } else {
+                    for (dy = 0; dy < sh; dy++)
+                         memcpy( dst + dy * fpitch, src + dy * spitch, row_bytes );
+               }
+          }
+          return;
+     }
+
+     if (sw != c_sw || sh != c_sh || out_w != c_ow || out_h != c_oh) {
+          for (dx = 0; dx < out_w; dx++)
+               x_lut[dx] = (dx * sw) / out_w;
+          for (dy = 0; dy < out_h; dy++)
+               y_lut[dy] = (dy * sh) / out_h;
+          c_sw = sw; c_sh = sh; c_ow = out_w; c_oh = out_h;
+     }
+
+     if (deg == 0) {
+          for (dy = 0; dy < out_h; dy++) {
+               unsigned int *drow = (unsigned int *)(dst + (off_y + dy) * fpitch) + off_x;
+               if (src_bpp == 2) {
+                    const unsigned short *srow = (const unsigned short *)(src + y_lut[dy] * spitch);
+                    const unsigned int *lut = dfb_rgb565_lut;
+                    for (dx = 0; dx < out_w; dx++)
+                         drow[dx] = lut[srow[x_lut[dx]]];
+               } else {
+                    const unsigned int *srow = (const unsigned int *)(src + y_lut[dy] * spitch);
+                    for (dx = 0; dx < out_w; dx++)
+                         drow[dx] = srow[x_lut[dx]];
+               }
+          }
+          return;
+     }
+
+     for (dy = 0; dy < out_h; dy++) {
+          int ly = off_y + dy;
+          if (src_bpp == 2) {
+               const unsigned short *srow = (const unsigned short *)(src + y_lut[dy] * spitch);
+               const unsigned int *lut = dfb_rgb565_lut;
+               for (dx = 0; dx < out_w; dx++) {
+                    int lx = off_x + dx;
+                    unsigned int px = lut[srow[x_lut[dx]]];
+                    unsigned int *dp;
+                    if (deg == 90)
+                         dp = (unsigned int *)(dst + (land_w - 1 - lx) * fpitch + ly * 4);
+                    else if (deg == 270)
+                         dp = (unsigned int *)(dst + lx * fpitch + (land_h - 1 - ly) * 4);
+                    else
+                         dp = (unsigned int *)(dst + (land_h - 1 - ly) * fpitch + (land_w - 1 - lx) * 4);
+                    dp[0] = px;
+               }
+          } else {
+               const unsigned int *srow = (const unsigned int *)(src + y_lut[dy] * spitch);
+               for (dx = 0; dx < out_w; dx++) {
+                    int lx = off_x + dx;
+                    unsigned int px = srow[x_lut[dx]];
+                    unsigned int *dp;
+                    if (deg == 90)
+                         dp = (unsigned int *)(dst + (land_w - 1 - lx) * fpitch + ly * 4);
+                    else if (deg == 270)
+                         dp = (unsigned int *)(dst + lx * fpitch + (land_h - 1 - ly) * 4);
+                    else
+                         dp = (unsigned int *)(dst + (land_h - 1 - ly) * fpitch + (land_w - 1 - lx) * 4);
+                    dp[0] = px;
+               }
+          }
+     }"""
+
+    new_tail = """     const DualBootHudOverlay *hud_ovl = db_hud_prepare_overlay( land_w, land_h, off_x, off_y, out_w, out_h, sw, sh );
+
+     if (deg == 0 && out_w == sw && out_h == sh && off_x == 0 && off_y == 0) {
+          if (src_bpp == 2) {
+               const unsigned int *lut = dfb_rgb565_lut;
+               for (dy = 0; dy < sh; dy++) {
+                    const unsigned short *srow = (const unsigned short *)(src + dy * spitch);
+                    unsigned int       *drow = (unsigned int *)(dst + dy * fpitch);
+                    if (hud_ovl && dy >= hud_ovl->y0 && dy < hud_ovl->y0 + hud_ovl->h) {
+                         for (dx = 0; dx < sw; dx++)
+                              drow[dx] = db_hud_composite_px( hud_ovl, dx, dy, lut[srow[dx]] );
+                    } else {
+                         for (dx = 0; dx < sw; dx++)
+                              drow[dx] = lut[srow[dx]];
+                    }
+               }
+          } else {
+               size_t row_bytes = (size_t)sw * 4;
+               if (!hud_ovl && (size_t)spitch == row_bytes && (size_t)fpitch == row_bytes) {
+                    memcpy( dst, src, (size_t)sh * row_bytes );
+               } else {
+                    for (dy = 0; dy < sh; dy++) {
+                         if (hud_ovl && dy >= hud_ovl->y0 && dy < hud_ovl->y0 + hud_ovl->h) {
+                              const unsigned int *srow = (const unsigned int *)(src + dy * spitch);
+                              unsigned int *drow = (unsigned int *)(dst + dy * fpitch);
+                              for (dx = 0; dx < sw; dx++)
+                                   drow[dx] = db_hud_composite_px( hud_ovl, dx, dy, srow[dx] );
+                         } else {
+                              memcpy( dst + dy * fpitch, src + dy * spitch, row_bytes );
+                         }
+                    }
+               }
+          }
+          return;
+     }
+
+     if (sw != c_sw || sh != c_sh || out_w != c_ow || out_h != c_oh) {
+          for (dx = 0; dx < out_w; dx++)
+               x_lut[dx] = (dx * sw) / out_w;
+          for (dy = 0; dy < out_h; dy++)
+               y_lut[dy] = (dy * sh) / out_h;
+          c_sw = sw; c_sh = sh; c_ow = out_w; c_oh = out_h;
+     }
+
+     if (deg == 0) {
+          for (dy = 0; dy < out_h; dy++) {
+               int ly = off_y + dy;
+               int hud_row = (hud_ovl && ly >= hud_ovl->y0 && ly < hud_ovl->y0 + hud_ovl->h);
+               unsigned int *drow = (unsigned int *)(dst + ly * fpitch) + off_x;
+               if (src_bpp == 2) {
+                    const unsigned short *srow = (const unsigned short *)(src + y_lut[dy] * spitch);
+                    const unsigned int *lut = dfb_rgb565_lut;
+                    if (hud_row) {
+                         for (dx = 0; dx < out_w; dx++)
+                              drow[dx] = db_hud_composite_px( hud_ovl, off_x + dx, ly, lut[srow[x_lut[dx]]] );
+                    } else {
+                         for (dx = 0; dx < out_w; dx++)
+                              drow[dx] = lut[srow[x_lut[dx]]];
+                    }
+               } else {
+                    const unsigned int *srow = (const unsigned int *)(src + y_lut[dy] * spitch);
+                    if (hud_row) {
+                         for (dx = 0; dx < out_w; dx++)
+                              drow[dx] = db_hud_composite_px( hud_ovl, off_x + dx, ly, srow[x_lut[dx]] );
+                    } else {
+                         for (dx = 0; dx < out_w; dx++)
+                              drow[dx] = srow[x_lut[dx]];
+                    }
+               }
+          }
+          return;
+     }
+
+     for (dy = 0; dy < out_h; dy++) {
+          int ly = off_y + dy;
+          int hud_row = (hud_ovl && ly >= hud_ovl->y0 && ly < hud_ovl->y0 + hud_ovl->h);
+          if (src_bpp == 2) {
+               const unsigned short *srow = (const unsigned short *)(src + y_lut[dy] * spitch);
+               const unsigned int *lut = dfb_rgb565_lut;
+               for (dx = 0; dx < out_w; dx++) {
+                    int lx = off_x + dx;
+                    unsigned int px = lut[srow[x_lut[dx]]];
+                    if (hud_row)
+                         px = db_hud_composite_px( hud_ovl, lx, ly, px );
+                    unsigned int *dp;
+                    if (deg == 90)
+                         dp = (unsigned int *)(dst + (land_w - 1 - lx) * fpitch + ly * 4);
+                    else if (deg == 270)
+                         dp = (unsigned int *)(dst + lx * fpitch + (land_h - 1 - ly) * 4);
+                    else
+                         dp = (unsigned int *)(dst + (land_h - 1 - ly) * fpitch + (land_w - 1 - lx) * 4);
+                    dp[0] = px;
+               }
+          } else {
+               const unsigned int *srow = (const unsigned int *)(src + y_lut[dy] * spitch);
+               for (dx = 0; dx < out_w; dx++) {
+                    int lx = off_x + dx;
+                    unsigned int px = srow[x_lut[dx]];
+                    if (hud_row)
+                         px = db_hud_composite_px( hud_ovl, lx, ly, px );
+                    unsigned int *dp;
+                    if (deg == 90)
+                         dp = (unsigned int *)(dst + (land_w - 1 - lx) * fpitch + ly * 4);
+                    else if (deg == 270)
+                         dp = (unsigned int *)(dst + lx * fpitch + (land_h - 1 - ly) * 4);
+                    else
+                         dp = (unsigned int *)(dst + (land_h - 1 - ly) * fpitch + (land_w - 1 - lx) * 4);
+                    dp[0] = px;
+               }
+          }
+     }"""
+
+    assert old_tail in body, "fbdev_rotate_primary body did not match expected DirectFB diff block"
+    body = body.replace(old_tail, new_tail, 1)
     src = src[:fs] + body + src[fe:]
 
 open(p, "w").write(src)
-print("[dualboot] Injected dualboot_hud.h overlay (3 draw exits in fbdev_rotate_primary)")
+print("[dualboot] Injected zero-flicker inline dualboot_hud.h compositor into fbdev_rotate_primary")
 PYEOF
     fi
 

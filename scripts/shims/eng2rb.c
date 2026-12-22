@@ -784,7 +784,7 @@ static int run_usb_convert(const char *usb_root_in, const char *out_root_in)
     }
 
     /* Opt-out markers (modeled on EngineX OS ENGINEX-RB-OFF) */
-    char p[1024];
+    char p[1088];
     snprintf(p, sizeof(p), "%s/%s", usb_root, WAVE_OFF_MARKER);
     if (file_exists(p) || dir_exists(p)) {
         elog("opt-out marker %s present — skipping %s", WAVE_OFF_MARKER, usb_root);
@@ -796,7 +796,7 @@ static int run_usb_convert(const char *usb_root_in, const char *out_root_in)
         return 2;
     }
 
-    char src_pdb_path[1024], src_marker_path[1024], mdb_check_path[1024];
+    char src_pdb_path[1088], src_marker_path[1088], mdb_check_path[1088];
     snprintf(src_pdb_path, sizeof(src_pdb_path), "%s/%s", usb_root, PDB_REL);
     snprintf(src_marker_path, sizeof(src_marker_path), "%s/%s", usb_root, MARKER_REL);
     snprintf(mdb_check_path, sizeof(mdb_check_path), "%s/Engine Library/Database2/m.db", usb_root);

@@ -2,18 +2,22 @@
  * for DualBoot Engine Prime4 (XDJ-RX3 1280x800 & XDJ-XZ 800x480).
  *
  * Single source of truth used by BOTH:
- *   - scripts/shims/fbshim-tsc.c   (touch hit-test, 2-tap safe eject, settings IPC)
+ *   - scripts/shims/fbshim-tsc.c   (touch hit-test, 2-tap safe eject, settings & section IPC)
  *   - DirectFB systems/fbdev/fbdev.c (injected in scripts/build-dualboot-prime4.sh)
  *
  * Design goals:
- *   - Compact translucent top-right pill bar (configurable via DUALBOOT_HUD=0|1
- *     and DUALBOOT_HUD_POS=top-right|top-left|bottom-right)
+ *   - Centered in the empty middle of the top bar by default (DUALBOOT_HUD_POS=top-center;
+ *     also supports top-right|top-left|bottom-right) so it never overlaps XDJ-RX3's
+ *     top-right INFO button or top-left deck header.
+ *   - ZERO FLICKER on single-buffered Prime 4 /dev/fb0: pre-renders the HUD pills into
+ *     a compact in-RAM ARGB overlay buffer and composites pixels INLINE during
+ *     fbdev_rotate_primary(), so /dev/fb0 never gets overwritten without the HUD and
+ *     never performs slow uncached framebuffer readbacks.
  *   - Per-slot media badges when mounted:
- *       USB1 x / USB2 x  (removable USB flash/HDD — 2-tap confirm eject!)
- *       SD1 x  / SD2 x   (Prime 4 SD/SDHC/SDXC card — 2-tap confirm eject!)
- *       INT [lock]       (Engine Prime 4 internal SATA drive — LOCKED, cannot eject!)
- *   - Small Settings button ([gear] SET) that triggers Pioneer UTILITY/Settings
- *     via /tmp/dualboot_menu_req -> knobshim2.c -> start_utility_menu_hold(1300).
+ *       USB1 / USB2  (removable USB flash/HDD — 2-tap confirm eject!)
+ *       SD1  / SD2   (Prime 4 SD/SDHC/SDXC card — 2-tap confirm eject!)
+ *       INT [lock]   (Engine Prime 4 internal SATA drive — LOCKED, cannot eject!)
+ *   - [+] expandable quick-drawer (SRC, INFO, TAG, LNK, RB, MIC) + [SET] Utility button.
  *   - Pure C99, zero external dependencies, safe for glibc 2.13 ARM32 soft-float.
  */
 #ifndef DUALBOOT_HUD_H
@@ -34,9 +38,10 @@
 #define DB_HUD_MENU_REQ_PATH   "/tmp/dualboot_menu_req"
 #define DB_HUD_CMD_REQ_PATH    "/tmp/dualboot_hud_cmd"
 
-#define DB_HUD_POS_TOP_RIGHT    0
-#define DB_HUD_POS_TOP_LEFT     1
-#define DB_HUD_POS_BOTTOM_RIGHT 2
+#define DB_HUD_POS_TOP_CENTER   0
+#define DB_HUD_POS_TOP_RIGHT    1
+#define DB_HUD_POS_TOP_LEFT     2
+#define DB_HUD_POS_BOTTOM_RIGHT 3
 
 #define DB_HUD_BTN_NONE         0
 #define DB_HUD_BTN_SLOT1        1
@@ -53,6 +58,10 @@
 #define DB_HUD_MAX_BTNS         10
 #define DB_HUD_ARM_MS           4000ULL
 #define DB_HUD_FLASH_MS         1500ULL
+
+/* Pre-rendered in-RAM ARGB overlay dimensions (covers full 2-row expanded drawer) */
+#define DB_HUD_OVL_MAX_W        480
+#define DB_HUD_OVL_MAX_H        80
 
 typedef struct {
     int enabled;
@@ -83,6 +92,12 @@ typedef struct {
     int is_sd;
     int is_active;
 } DualBootHudBtn;
+
+typedef struct {
+    int active;
+    int x0, y0, w, h;     /* landscape screen coords inside [0..land_w) x [0..land_h) */
+    uint32_t px[DB_HUD_OVL_MAX_W * DB_HUD_OVL_MAX_H]; /* 0xAARRGGBB; AA==0 transparent */
+} DualBootHudOverlay;
 
 static unsigned long long db_hud_now_ms(void)
 {
@@ -164,9 +179,13 @@ static void db_hud_load_env(DualBootHudState *st)
     st->enabled = (en && *en) ? (db_hud_atoi(en) != 0) : 1;
 
     const char *pos = getenv("DUALBOOT_HUD_POS");
-    st->pos = DB_HUD_POS_TOP_RIGHT;
+    st->pos = DB_HUD_POS_TOP_CENTER;
     if (pos && *pos) {
-        if (strcmp(pos, "top-left") == 0)
+        if (strcmp(pos, "top-center") == 0)
+            st->pos = DB_HUD_POS_TOP_CENTER;
+        else if (strcmp(pos, "top-right") == 0)
+            st->pos = DB_HUD_POS_TOP_RIGHT;
+        else if (strcmp(pos, "top-left") == 0)
             st->pos = DB_HUD_POS_TOP_LEFT;
         else if (strcmp(pos, "bottom-right") == 0)
             st->pos = DB_HUD_POS_BOTTOM_RIGHT;
@@ -176,43 +195,69 @@ static void db_hud_load_env(DualBootHudState *st)
 static void db_hud_read_state(DualBootHudState *st, unsigned long long now)
 {
     char buf[512];
-    memset(st, 0, sizeof(*st));
-    db_hud_load_env(st);
-    if (!st->enabled) return;
-
-    if (db_hud_read_file(DB_HUD_STATE_USB_PATH, buf, sizeof(buf)) > 0) {
-        st->slot1_mounted  = db_hud_kv_nonempty(buf, "slot1=");
-        st->slot1_internal = db_hud_kv_int(buf, "slot1_internal=", 0) ? 1 : 0;
-        st->slot1_is_sd    = db_hud_kv_int(buf, "slot1_is_sd=", 0) ? 1 : 0;
-        st->slot2_mounted  = db_hud_kv_nonempty(buf, "slot2=");
-        st->slot2_internal = db_hud_kv_int(buf, "slot2_internal=", 0) ? 1 : 0;
-        st->slot2_is_sd    = db_hud_kv_int(buf, "slot2_is_sd=", 0) ? 1 : 0;
-        st->ejecting       = db_hud_kv_int(buf, "ejecting=", 0) ? 1 : 0;
+    DualBootHudState prev = *st;
+    DualBootHudState next;
+    memset(&next, 0, sizeof(next));
+    db_hud_load_env(&next);
+    if (!next.enabled) {
+        *st = next;
+        return;
     }
 
-    if (db_hud_read_file(DB_HUD_STATE_UI_PATH, buf, sizeof(buf)) > 0) {
-        st->drawer_open = db_hud_kv_int(buf, "drawer_open=", 0) ? 1 : 0;
+    int ur = db_hud_read_file(DB_HUD_STATE_USB_PATH, buf, sizeof(buf));
+    if (ur > 0) {
+        next.slot1_mounted  = db_hud_kv_nonempty(buf, "slot1=");
+        next.slot1_internal = db_hud_kv_int(buf, "slot1_internal=", 0) ? 1 : 0;
+        next.slot1_is_sd    = db_hud_kv_int(buf, "slot1_is_sd=", 0) ? 1 : 0;
+        next.slot2_mounted  = db_hud_kv_nonempty(buf, "slot2=");
+        next.slot2_internal = db_hud_kv_int(buf, "slot2_internal=", 0) ? 1 : 0;
+        next.slot2_is_sd    = db_hud_kv_int(buf, "slot2_is_sd=", 0) ? 1 : 0;
+        next.ejecting       = db_hud_kv_int(buf, "ejecting=", 0) ? 1 : 0;
+    } else if (ur == 0) {
+        /* Preserve previous USB slot snapshot across any transient 0-byte read */
+        next.slot1_mounted  = prev.slot1_mounted;
+        next.slot1_internal = prev.slot1_internal;
+        next.slot1_is_sd    = prev.slot1_is_sd;
+        next.slot2_mounted  = prev.slot2_mounted;
+        next.slot2_internal = prev.slot2_internal;
+        next.slot2_is_sd    = prev.slot2_is_sd;
+        next.ejecting       = prev.ejecting;
+    }
+
+    int ir = db_hud_read_file(DB_HUD_STATE_UI_PATH, buf, sizeof(buf));
+    if (ir > 0) {
+        next.drawer_open = db_hud_kv_int(buf, "drawer_open=", 0) ? 1 : 0;
         int as = db_hud_kv_int(buf, "armed_slot=", 0);
         unsigned long long au = db_hud_kv_ull(buf, "armed_until=");
         if ((as == 1 || as == 2) && au > now) {
-            st->armed_slot = as;
-            st->armed_until_ms = au;
+            next.armed_slot = as;
+            next.armed_until_ms = au;
         }
         int ls = db_hud_kv_int(buf, "locked_slot=", 0);
         unsigned long long lu = db_hud_kv_ull(buf, "locked_until=");
         if ((ls == 1 || ls == 2) && lu > now) {
-            st->locked_slot = ls;
-            st->locked_until_ms = lu;
+            next.locked_slot = ls;
+            next.locked_until_ms = lu;
         }
         unsigned long long mu = db_hud_kv_ull(buf, "menu_until=");
         if (mu > now) {
-            st->menu_flash = 1;
-            st->menu_until_ms = mu;
+            next.menu_flash = 1;
+            next.menu_until_ms = mu;
         }
+    } else if (ir == 0) {
+        next.drawer_open     = prev.drawer_open;
+        next.armed_slot      = (prev.armed_until_ms > now) ? prev.armed_slot : 0;
+        next.armed_until_ms  = (prev.armed_until_ms > now) ? prev.armed_until_ms : 0;
+        next.locked_slot     = (prev.locked_until_ms > now) ? prev.locked_slot : 0;
+        next.locked_until_ms = (prev.locked_until_ms > now) ? prev.locked_until_ms : 0;
+        next.menu_flash      = (prev.menu_until_ms > now) ? 1 : 0;
+        next.menu_until_ms   = (prev.menu_until_ms > now) ? prev.menu_until_ms : 0;
     }
+
+    *st = next;
 }
 
-static void db_hud_write_ui_state(const DualBootHudState *st)
+static void __attribute__((unused)) db_hud_write_ui_state(const DualBootHudState *st)
 {
     char buf[192];
     int n = snprintf(buf, sizeof(buf),
@@ -225,8 +270,18 @@ static void db_hud_write_ui_state(const DualBootHudState *st)
                      st->locked_slot, st->locked_until_ms,
                      st->menu_until_ms);
     if (n <= 0) return;
-    int fd = (int)syscall(SYS_openat, AT_FDCWD, DB_HUD_STATE_UI_PATH,
+    /* Atomic temp-file + rename so readers never observe a half-written/truncated file */
+    const char *tmp_path = "/tmp/dualboot_hud_ui.tmp";
+    int fd = (int)syscall(SYS_openat, AT_FDCWD, tmp_path,
                           O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        (void)syscall(SYS_write, fd, buf, (size_t)n);
+        syscall(SYS_close, fd);
+        if (rename(tmp_path, DB_HUD_STATE_UI_PATH) == 0)
+            return;
+    }
+    fd = (int)syscall(SYS_openat, AT_FDCWD, DB_HUD_STATE_UI_PATH,
+                      O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd >= 0) {
         (void)syscall(SYS_write, fd, buf, (size_t)n);
         syscall(SYS_close, fd);
@@ -234,7 +289,7 @@ static void db_hud_write_ui_state(const DualBootHudState *st)
 }
 
 /* Compute exact HUD button layout in logical screen coordinates [0..log_w) x [0..log_h).
- * Returns number of visible buttons (1..3). */
+ * Returns number of visible buttons (2..10). */
 static int db_hud_compute_layout(int log_w, int log_h,
                                  const DualBootHudState *st,
                                  DualBootHudBtn *btns, int max_btns)
@@ -243,12 +298,12 @@ static int db_hud_compute_layout(int log_w, int log_h,
         return 0;
 
     int compact = (log_w < 1000);
-    int btn_h   = compact ? 24 : 28;
+    int btn_h   = compact ? 22 : 26;
     int gap     = compact ? 4  : 6;
-    int margin  = compact ? 4  : 6;
+    int margin  = compact ? 3  : 4;
     int set_w   = compact ? 50 : 60;
     int drw_w   = compact ? 24 : 28;
-    int slot_w  = compact ? 64 : 78;
+    int slot_w  = compact ? 64 : 76;
     int sec_w   = compact ? 38 : 48;
 
     int y = (st->pos == DB_HUD_POS_BOTTOM_RIGHT)
@@ -326,9 +381,13 @@ static int db_hud_compute_layout(int log_w, int log_h,
     for (int i = 0; i < count; i++)
         total_w += tmp[i].w + (i > 0 ? gap : 0);
 
-    int x = (st->pos == DB_HUD_POS_TOP_LEFT)
-            ? margin
-            : (log_w - margin - total_w);
+    int x;
+    if (st->pos == DB_HUD_POS_TOP_LEFT)
+        x = margin;
+    else if (st->pos == DB_HUD_POS_TOP_CENTER)
+        x = (log_w - total_w) / 2;
+    else
+        x = log_w - margin - total_w;
     if (x < margin) x = margin;
 
     int out = 0;
@@ -353,9 +412,13 @@ static int db_hud_compute_layout(int log_w, int log_h,
                      ? (y - gap - btn_h)
                      : (y + btn_h + gap);
         int row2_w = 6 * sec_w + 5 * gap;
-        int rx = (st->pos == DB_HUD_POS_TOP_LEFT)
-                 ? margin
-                 : (log_w - margin - row2_w);
+        int rx;
+        if (st->pos == DB_HUD_POS_TOP_LEFT)
+            rx = margin;
+        else if (st->pos == DB_HUD_POS_TOP_CENTER)
+            rx = (log_w - row2_w) / 2;
+        else
+            rx = log_w - margin - row2_w;
         if (rx < margin) rx = margin;
         for (int s = 0; s < 6 && out < max_btns; s++) {
             DualBootHudBtn *b = &btns[out++];
@@ -372,7 +435,7 @@ static int db_hud_compute_layout(int log_w, int log_h,
 
 /* Return button ID at logical touch coords (sx, sy), or DB_HUD_BTN_NONE.
  * Uses a tiny 2px touch padding to make small pills effortless to tap live. */
-static int db_hud_hit_test(int sx, int sy,
+static int __attribute__((unused)) db_hud_hit_test(int sx, int sy,
                            const DualBootHudBtn *btns, int count)
 {
     for (int i = 0; i < count; i++) {
@@ -427,44 +490,18 @@ static const uint8_t *db_hud_glyph(char c)
     }
 }
 
-static inline void db_hud_blend_px(unsigned char *dst, int fw, int fh, int fpitch,
-                                   int land_w, int land_h, int deg,
-                                   int lx, int ly, uint32_t rgb, unsigned int alpha)
+static inline void db_hud_ovl_put(DualBootHudOverlay *ovl, int lx, int ly,
+                                  uint32_t rgb, unsigned int alpha)
 {
-    int row, col;
-    if (lx < 0 || lx >= land_w || ly < 0 || ly >= land_h)
+    int ox = lx - ovl->x0;
+    int oy = ly - ovl->y0;
+    if (ox < 0 || ox >= ovl->w || oy < 0 || oy >= ovl->h)
         return;
-    if (deg == 90) {
-        row = land_w - 1 - lx;
-        col = ly;
-    } else if (deg == 270) {
-        row = lx;
-        col = land_h - 1 - ly;
-    } else if (deg == 180) {
-        row = land_h - 1 - ly;
-        col = land_w - 1 - lx;
-    } else {
-        row = ly;
-        col = lx;
-    }
-    if (col < 0 || col >= fw || row < 0 || row >= fh)
-        return;
-    uint32_t *dp = (uint32_t *)(dst + row * fpitch + col * 4);
-    if (alpha >= 255) {
-        *dp = 0xFF000000U | (rgb & 0x00FFFFFFU);
-        return;
-    }
-    uint32_t bg = *dp;
-    unsigned int inv = 255U - alpha;
-    unsigned int r = (((rgb >> 16) & 0xFFU) * alpha + ((bg >> 16) & 0xFFU) * inv) / 255U;
-    unsigned int g = (((rgb >>  8) & 0xFFU) * alpha + ((bg >>  8) & 0xFFU) * inv) / 255U;
-    unsigned int b = (( rgb        & 0xFFU) * alpha + ( bg        & 0xFFU) * inv) / 255U;
-    *dp = 0xFF000000U | (r << 16) | (g << 8) | b;
+    ovl->px[oy * ovl->w + ox] = ((alpha & 0xFFU) << 24) | (rgb & 0x00FFFFFFU);
 }
 
-static void db_hud_draw_icon(unsigned char *dst, int fw, int fh, int fpitch,
-                             int land_w, int land_h, int deg,
-                             int x, int y, int icon, uint32_t fg)
+static void db_hud_ovl_draw_icon(DualBootHudOverlay *ovl, int x, int y,
+                                 int icon, uint32_t fg)
 {
     /* 9x9 crisp pixel icons */
     static const uint16_t k_eject[9] = {
@@ -484,40 +521,89 @@ static void db_hud_draw_icon(unsigned char *dst, int fw, int fh, int fpitch,
 
     for (int r = 0; r < 9; r++) {
         for (int c = 0; c < 9; c++) {
-            if ((bmp[r] >> (8 - c)) & 1U) {
-                db_hud_blend_px(dst, fw, fh, fpitch, land_w, land_h, deg,
-                                x + c, y + r, fg, 255);
-            }
+            if ((bmp[r] >> (8 - c)) & 1U)
+                db_hud_ovl_put(ovl, x + c, y + r, fg, 255);
         }
     }
 }
 
-/* Draw the compact translucent HUD overlay directly onto the rotated 32-bit fb.
- * Re-reads /tmp/dualboot_usb_state & /tmp/dualboot_hud_ui at most ~4 Hz. */
-static void db_hud_draw(unsigned char *dst, int fw, int fh, int fpitch,
-                        int deg, int land_w, int land_h,
-                        int off_x, int off_y, int out_w, int out_h,
-                        int log_w, int log_h)
+/* Prepare (and cache) the pre-rendered in-RAM HUD sprite in landscape coords.
+ * Re-reads /tmp state at ~10 Hz and only re-rasterizes when layout/state changes.
+ * Returns NULL when HUD is disabled. */
+static const DualBootHudOverlay * __attribute__((unused))
+db_hud_prepare_overlay(int land_w, int land_h,
+                       int off_x, int off_y, int out_w, int out_h,
+                       int log_w, int log_h)
 {
     static unsigned long long s_last_poll_ms = 0;
     static DualBootHudState s_state;
     static int s_inited = 0;
+    static DualBootHudOverlay s_ovl;
+    static DualBootHudBtn s_cached_btns[DB_HUD_MAX_BTNS];
+    static int s_cached_n = -1;
+    static int s_cached_locked = -1;
+    static int s_cached_geom[6] = {-1, -1, -1, -1, -1, -1};
 
-    if (!dst || fw <= 0 || fh <= 0 || fpitch <= 0 || log_w <= 0 || log_h <= 0 ||
-        out_w <= 0 || out_h <= 0)
-        return;
+    if (land_w <= 0 || land_h <= 0 || out_w <= 0 || out_h <= 0 || log_w <= 0 || log_h <= 0)
+        return NULL;
 
     unsigned long long now = db_hud_now_ms();
-    if (!s_inited || now < s_last_poll_ms || now - s_last_poll_ms >= 250ULL) {
+    if (!s_inited || now < s_last_poll_ms || now - s_last_poll_ms >= 100ULL) {
         db_hud_read_state(&s_state, now);
         s_last_poll_ms = now;
         s_inited = 1;
     }
-    if (!s_state.enabled)
-        return;
+    if (!s_state.enabled) {
+        s_ovl.active = 0;
+        return NULL;
+    }
 
     DualBootHudBtn btns[DB_HUD_MAX_BTNS];
     int n = db_hud_compute_layout(log_w, log_h, &s_state, btns, DB_HUD_MAX_BTNS);
+    if (n <= 0) {
+        s_ovl.active = 0;
+        return NULL;
+    }
+
+    int geom_same = (s_cached_n == n &&
+                     s_cached_locked == s_state.locked_slot &&
+                     s_cached_geom[0] == off_x && s_cached_geom[1] == off_y &&
+                     s_cached_geom[2] == out_w && s_cached_geom[3] == out_h &&
+                     s_cached_geom[4] == log_w && s_cached_geom[5] == log_h &&
+                     memcmp(s_cached_btns, btns, (size_t)n * sizeof(btns[0])) == 0);
+    if (geom_same && s_ovl.active)
+        return &s_ovl;
+
+    int min_x = land_w, min_y = land_h, max_x = 0, max_y = 0;
+    for (int i = 0; i < n; i++) {
+        int bx = off_x + (btns[i].x * out_w) / log_w;
+        int by = off_y + (btns[i].y * out_h) / log_h;
+        int bw = (btns[i].w * out_w) / log_w;
+        int bh = (btns[i].h * out_h) / log_h;
+        if (bw < 16 || bh < 12) continue;
+        if (bx < min_x) min_x = bx;
+        if (by < min_y) min_y = by;
+        if (bx + bw > max_x) max_x = bx + bw;
+        if (by + bh > max_y) max_y = by + bh;
+    }
+    if (min_x < 0) min_x = 0;
+    if (min_y < 0) min_y = 0;
+    if (max_x > land_w) max_x = land_w;
+    if (max_y > land_h) max_y = land_h;
+    int ow = max_x - min_x;
+    int oh = max_y - min_y;
+    if (ow <= 0 || oh <= 0) {
+        s_ovl.active = 0;
+        return NULL;
+    }
+    if (ow > DB_HUD_OVL_MAX_W) ow = DB_HUD_OVL_MAX_W;
+    if (oh > DB_HUD_OVL_MAX_H) oh = DB_HUD_OVL_MAX_H;
+
+    s_ovl.x0 = min_x;
+    s_ovl.y0 = min_y;
+    s_ovl.w  = ow;
+    s_ovl.h  = oh;
+    memset(s_ovl.px, 0, (size_t)ow * (size_t)oh * sizeof(uint32_t));
 
     for (int i = 0; i < n; i++) {
         const DualBootHudBtn *b = &btns[i];
@@ -547,7 +633,6 @@ static void db_hud_draw(unsigned char *dst, int fw, int fh, int fpitch,
         } else if (b->id >= DB_HUD_BTN_SOURCE) {
             bg = 0x0F172AU; border = 0x475569U; fg = 0xE2E8F0U;
         } else if (b->is_locked) {
-            /* Engine Prime 4 internal SATA drive — clearly locked/protected */
             bg = 0x1E1B16U;
             border = (s_state.locked_slot == b->id) ? 0xF59E0BU : 0x78716CU;
             fg     = (s_state.locked_slot == b->id) ? 0xFDE68AU : 0xD6D3D1U;
@@ -560,22 +645,18 @@ static void db_hud_draw(unsigned char *dst, int fw, int fh, int fpitch,
             bg = 0x17141CU; border = 0xEF4444U; fg = 0xFEF2F2U; icon_c = 0xFCA5A5U;
         }
 
-        /* Translucent pill fill + crisp 1px border (clipped 1px corners) */
+        unsigned int fill_a = (b->is_armed || b->is_active) ? 235U : 208U;
         for (int py = 0; py < bh; py++) {
             for (int px = 0; px < bw; px++) {
                 int is_corner = ((px == 0 || px == bw - 1) && (py == 0 || py == bh - 1));
                 if (is_corner) continue;
                 int is_border = (px == 0 || px == bw - 1 || py == 0 || py == bh - 1);
-                if (is_border)
-                    db_hud_blend_px(dst, fw, fh, fpitch, land_w, land_h, deg,
-                                    bx + px, by + py, border, 235);
-                else
-                    db_hud_blend_px(dst, fw, fh, fpitch, land_w, land_h, deg,
-                                    bx + px, by + py, bg, b->is_armed || b->is_active ? 235 : 196);
+                db_hud_ovl_put(&s_ovl, bx + px, by + py,
+                               is_border ? border : bg,
+                               is_border ? 240U : fill_a);
             }
         }
 
-        /* Centered label + icon inside pill */
         int len = (int)strlen(b->label);
         int text_w = len * 6 - (len > 0 ? 1 : 0);
         int icon_w = (b->icon != 0) ? 12 : 0;
@@ -584,9 +665,7 @@ static void db_hud_draw(unsigned char *dst, int fw, int fh, int fpitch,
         int ty = by + (bh - 7) / 2;
 
         if (b->icon == 3) {
-            /* Gear on the left of SET */
-            db_hud_draw_icon(dst, fw, fh, fpitch, land_w, land_h, deg,
-                             cx, by + (bh - 9) / 2, b->icon, icon_c);
+            db_hud_ovl_draw_icon(&s_ovl, cx, by + (bh - 9) / 2, b->icon, icon_c);
             cx += 12;
         }
         for (int ci = 0; ci < len; ci++) {
@@ -594,16 +673,76 @@ static void db_hud_draw(unsigned char *dst, int fw, int fh, int fpitch,
             for (int gy = 0; gy < 7; gy++) {
                 for (int gx = 0; gx < 5; gx++) {
                     if ((gl[gy] >> (4 - gx)) & 1U)
-                        db_hud_blend_px(dst, fw, fh, fpitch, land_w, land_h, deg,
-                                        cx + gx, ty + gy, fg, 255);
+                        db_hud_ovl_put(&s_ovl, cx + gx, ty + gy, fg, 255U);
                 }
             }
             cx += 6;
         }
         if (b->icon == 1 || b->icon == 2) {
-            /* Eject or Lock icon on the right of USB/SD/INT label */
-            db_hud_draw_icon(dst, fw, fh, fpitch, land_w, land_h, deg,
-                             cx + 2, by + (bh - 9) / 2, b->icon, icon_c);
+            db_hud_ovl_draw_icon(&s_ovl, cx + 2, by + (bh - 9) / 2, b->icon, icon_c);
+        }
+    }
+
+    memcpy(s_cached_btns, btns, (size_t)n * sizeof(btns[0]));
+    s_cached_n = n;
+    s_cached_locked = s_state.locked_slot;
+    s_cached_geom[0] = off_x; s_cached_geom[1] = off_y;
+    s_cached_geom[2] = out_w; s_cached_geom[3] = out_h;
+    s_cached_geom[4] = log_w; s_cached_geom[5] = log_h;
+    s_ovl.active = 1;
+    return &s_ovl;
+}
+
+/* Inline per-pixel compositor called inside fbdev_rotate_primary BEFORE storing
+ * the pixel to /dev/fb0 — guarantees 0% flicker on single-buffered scanout. */
+static inline uint32_t db_hud_composite_px(const DualBootHudOverlay *ovl,
+                                           int lx, int ly, uint32_t bg)
+{
+    int ox = lx - ovl->x0;
+    if ((unsigned int)ox >= (unsigned int)ovl->w)
+        return bg;
+    int oy = ly - ovl->y0;
+    if ((unsigned int)oy >= (unsigned int)ovl->h)
+        return bg;
+    uint32_t sp = ovl->px[oy * ovl->w + ox];
+    unsigned int a = sp >> 24;
+    if (!a)
+        return bg;
+    if (a >= 255U)
+        return 0xFF000000U | (sp & 0x00FFFFFFU);
+    unsigned int inv = 255U - a;
+    unsigned int r = (((sp >> 16) & 0xFFU) * a + ((bg >> 16) & 0xFFU) * inv) / 255U;
+    unsigned int g = (((sp >>  8) & 0xFFU) * a + ((bg >>  8) & 0xFFU) * inv) / 255U;
+    unsigned int b = (( sp        & 0xFFU) * a + ( bg        & 0xFFU) * inv) / 255U;
+    return 0xFF000000U | (r << 16) | (g << 8) | b;
+}
+
+/* Optional post-pass draw helper (used by unit tests / fallback paths). */
+static void __attribute__((unused)) db_hud_draw(unsigned char *dst, int fw, int fh, int fpitch,
+                        int deg, int land_w, int land_h,
+                        int off_x, int off_y, int out_w, int out_h,
+                        int log_w, int log_h)
+{
+    if (!dst || fw <= 0 || fh <= 0 || fpitch <= 0)
+        return;
+    const DualBootHudOverlay *ovl =
+        db_hud_prepare_overlay(land_w, land_h, off_x, off_y, out_w, out_h, log_w, log_h);
+    if (!ovl || !ovl->active)
+        return;
+    for (int oy = 0; oy < ovl->h; oy++) {
+        int ly = ovl->y0 + oy;
+        for (int ox = 0; ox < ovl->w; ox++) {
+            uint32_t sp = ovl->px[oy * ovl->w + ox];
+            if (!(sp >> 24)) continue;
+            int lx = ovl->x0 + ox;
+            int row, col;
+            if (deg == 90) { row = land_w - 1 - lx; col = ly; }
+            else if (deg == 270) { row = lx; col = land_h - 1 - ly; }
+            else if (deg == 180) { row = land_h - 1 - ly; col = land_w - 1 - lx; }
+            else { row = ly; col = lx; }
+            if (col < 0 || col >= fw || row < 0 || row >= fh) continue;
+            uint32_t *dp = (uint32_t *)(dst + row * fpitch + col * 4);
+            *dp = db_hud_composite_px(ovl, lx, ly, *dp);
         }
     }
 }

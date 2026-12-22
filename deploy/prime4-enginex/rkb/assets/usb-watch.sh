@@ -658,10 +658,14 @@ maybe_start_eng2rb() {
   rm -f "$rf" 2>/dev/null || true
   (
     rc=0
-    if command -v ionice >/dev/null 2>&1; then
+    if command -v ionice >/dev/null 2>&1 && command -v nice >/dev/null 2>&1; then
       ionice -c 3 nice -n 15 "$ENG2RB_BIN" "$mnt" --out-root "$upper" >> "$LOG" 2>&1 || rc=$?
-    else
+    elif command -v ionice >/dev/null 2>&1; then
+      ionice -c 3 "$ENG2RB_BIN" "$mnt" --out-root "$upper" >> "$LOG" 2>&1 || rc=$?
+    elif command -v nice >/dev/null 2>&1; then
       nice -n 15 "$ENG2RB_BIN" "$mnt" --out-root "$upper" >> "$LOG" 2>&1 || rc=$?
+    else
+      "$ENG2RB_BIN" "$mnt" --out-root "$upper" >> "$LOG" 2>&1 || rc=$?
     fi
     echo "$rc" > "$rf.tmp.$$" && mv -f "$rf.tmp.$$" "$rf"
   ) &

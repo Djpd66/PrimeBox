@@ -349,7 +349,7 @@ Mod Tratosca/rx3-toolkit (TYLKO XDJ-RX3 — NIGDY nie laduje sie na XDJ-XZ):
     Ponowne wlaczenie: rm -f /data/rx3-toolkit.off
 
 Przyciski ekranowe HUD (OBIE konsole: XDJ-RX3 i XDJ-XZ):
-  - Pasek w prawym gornym rogu ekranu:
+  - Pasek na srodku gornej krawedzi ekranu (nie zaslania przycisku INFO):
       * USB1/SD1 oraz USB2/SD2 — bezpieczne odmontowanie (2x klik w ciagu 4s;
         klikniecie poza przyciskiem anuluje).
       * INT (klodka) — dysk wewnetrzny SATA Prime 4; podwojnie zablokowany
@@ -361,7 +361,7 @@ Przyciski ekranowe HUD (OBIE konsole: XDJ-RX3 i XDJ-XZ):
         LNK (LINK), RB (Rekordbox MIDI) oraz MIC (klik poza menu zamyka).
   - Konfiguracja w /data/enginex/rkb/profile:
       DUALBOOT_HUD=1                    (0 = ukryj pasek)
-      DUALBOOT_HUD_POS=top-right        (top-right | top-left | bottom-right)
+      DUALBOOT_HUD_POS=top-center       (top-center | top-right | top-left | bottom-right)
 TXT
 
 log "DOWGRANIA ready: $OUT"

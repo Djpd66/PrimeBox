@@ -709,6 +709,7 @@ static int hud_handle_touch_down(int sx, int sy)
     DualBootHudBtn btns[DB_HUD_MAX_BTNS];
     unsigned long long now = db_hud_now_ms();
 
+    memset(&st, 0, sizeof(st));
     db_hud_read_state(&st, now);
     if (!st.enabled)
         return 0;

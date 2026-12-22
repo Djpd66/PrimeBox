@@ -193,6 +193,17 @@ chmod 755 "$CHROOT_DIR/root/pdj/audioshim.so" "$CHROOT_DIR/usr/lib/audioshim.so"
 cp "$FB_SO" "$CHROOT_DIR/root/pdj/fbshim.so" && cp "$FB_SO" "$CHROOT_DIR/usr/lib/fbshim.so" || { log_line "ERROR: failed copying fbshim-tsc.so" >&2; exit 1; }
 chmod 755 "$CHROOT_DIR/root/pdj/fbshim.so" "$CHROOT_DIR/usr/lib/fbshim.so"
 
+CRASH_SO_PRELOAD=""
+if [ "${DUALBOOT_CRASHCATCH:-1}" != "0" ]; then
+    CRASH_CAND=$(pick_asset crashcatch.so)
+    if [ -f "$CRASH_CAND" ]; then
+        if cp "$CRASH_CAND" "$CHROOT_DIR/usr/lib/crashcatch.so" 2>/dev/null; then
+            chmod 755 "$CHROOT_DIR/usr/lib/crashcatch.so"
+            CRASH_SO_PRELOAD="/usr/lib/crashcatch.so:"
+        fi
+    fi
+fi
+
 # Optional Tratosca/rx3-toolkit runtime hook — STRICTLY XDJ-RX3 ONLY (NEVER XDJ-XZ).
 RX3_TOOLKIT_SO=""
 RX3_TOOLKIT_ENABLED=0
@@ -259,7 +270,7 @@ else
     log_line "DirectFB module installed: $DFB_SYS_DIR/libdirectfb_fbdev.so (from $DFB_SO)"
 fi
 
-rm -f /tmp/guard_LocalDBServer /tmp/req_LocalDBServer /tmp/knobshim.log /tmp/audioshim.log /tmp/fbshim-tsc.log /tmp/rx3-toolkit.log /tmp/dfbdig*.log /tmp/rot_surface.dump /tmp/dualboot_hud_ui /tmp/dualboot_menu_req /tmp/dualboot_hud_cmd
+rm -f /tmp/guard_LocalDBServer /tmp/req_LocalDBServer /tmp/knobshim.log /tmp/audioshim.log /tmp/fbshim-tsc.log /tmp/rx3-toolkit.log /tmp/dfbdig*.log /tmp/crash.log /tmp/rot_surface.dump /tmp/dualboot_hud_ui /tmp/dualboot_hud_ui.tmp /tmp/dualboot_menu_req /tmp/dualboot_hud_cmd
 rm -f /data/rbp-p.log /data/edb_d.log
 
 export EDB_BIN=/usr/bin
@@ -332,7 +343,7 @@ case "${DUALBOOT_AUTOIP:-auto}" in
         ;;
 esac
 
-BASE_LD_PRELOAD="/usr/lib/fbshim.so:/usr/lib/audioshim.so:/usr/lib/knobshim.so"
+BASE_LD_PRELOAD="${CRASH_SO_PRELOAD}/usr/lib/fbshim.so:/usr/lib/audioshim.so:/usr/lib/knobshim.so"
 if [ "$DUALBOOT_MODEL" = "rx3" ] && [ "$RX3_TOOLKIT_ENABLED" -eq 1 ] && [ -n "$RX3_TOOLKIT_SO" ]; then
     ACTIVE_LD_PRELOAD="${BASE_LD_PRELOAD}:${RX3_TOOLKIT_SO}"
 else
@@ -351,7 +362,7 @@ start_rbp_proc() {
         DFBARGS="${DFBARGS:-system=fbdev,no-vt,no-cursor,no-hardware,disable-module=gal}" \
         AUDIOSHIM_MIX_DECKS="$AUDIOSHIM_MIX_DECKS" \
         DUALBOOT_HUD="${DUALBOOT_HUD:-1}" \
-        DUALBOOT_HUD_POS="${DUALBOOT_HUD_POS:-top-right}" \
+        DUALBOOT_HUD_POS="${DUALBOOT_HUD_POS:-top-center}" \
         JOG_PPR="${JOG_PPR:-512}" \
         JOG_VERBOSE="${JOG_VERBOSE:-0}" \
         TEMPO_VERBOSE="${TEMPO_VERBOSE:-0}" \
@@ -439,6 +450,10 @@ if [ "$RC" -ne 0 ]; then
         tail -n 20 /tmp/audioshim.log 2>/dev/null || true
         echo "--- tail /tmp/fbshim-tsc.log ---"
         tail -n 20 /tmp/fbshim-tsc.log 2>/dev/null || true
+        if [ -f /tmp/crash.log ]; then
+            echo "--- tail /tmp/crash.log ---"
+            tail -n 20 /tmp/crash.log 2>/dev/null || true
+        fi
         if [ -f /tmp/rx3-toolkit.log ]; then
             echo "--- tail /tmp/rx3-toolkit.log ---"
             tail -n 20 /tmp/rx3-toolkit.log 2>/dev/null || true

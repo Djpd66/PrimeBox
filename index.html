@@ -652,8 +652,8 @@ sudo ./install.sh extracted/ --target=rx3 --rx3-toolkit-src=/sciezka/rx3-toolkit
 
     <h3>Przyciski ekranowe HUD — Eject &amp; Ustawienia (XDJ-RX3 i XDJ-XZ)</h3>
     <p>
-      Na obu modelach — <strong>XDJ-RX3 (1280×800)</strong> i <strong>XDJ-XZ (800×480)</strong> — w prawym górnym rogu ekranu
-      (dostępne także obok widoku nośników/<code>SOURCE</code>) wyświetlany jest kompaktowy, półprzezroczysty pasek przycisków:
+      Na obu modelach — <strong>XDJ-RX3 (1280×800)</strong> i <strong>XDJ-XZ (800×480)</strong> — na samym środku górnego paska ekranu
+      (dostępne także obok widoku nośników/<code>SOURCE</code>, bez nakładania się na przycisk <code>INFO</code>) wyświetlany jest kompaktowy, półprzezroczysty pasek przycisków:
     </p>
     <ul>
       <li><strong><code>USB1</code> / <code>SD1</code> / <code>USB2</code> / <code>SD2</code> (nośniki wymienne):</strong> bezpieczne odmontowanie na <strong>2 kliknięcia</strong> (pierwsze uzbraja pomarańczowe <code>EJ?</code> na 4 s, drugie odmontowuje przez <code>/tmp/dualboot_eject_req</code>; kliknięcie poza przyciskiem anuluje).</li>
@@ -663,7 +663,7 @@ sudo ./install.sh extracted/ --target=rx3 --rx3-toolkit-src=/sciezka/rx3-toolkit
     </ul>
     <pre><span class="c"># Konfiguracja paska HUD w /data/enginex/rkb/profile:</span>
 DUALBOOT_HUD=1                 <span class="c"># 0 = ukryj przyciski</span>
-DUALBOOT_HUD_POS=top-right     <span class="c"># top-right | top-left | bottom-right</span></pre>
+DUALBOOT_HUD_POS=top-center    <span class="c"># top-center | top-right | top-left | bottom-right</span></pre>
   </section>
 
   <!-- ================= DOCS ================= -->
