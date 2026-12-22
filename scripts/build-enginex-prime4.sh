@@ -114,7 +114,7 @@ fetch_and_verify() {
 }
 
 if [ "$MODE" = "check" ]; then
-  exec "$SCRIPT_DIR/build-dualboot-prime4.sh" --check
+  exec bash "$SCRIPT_DIR/build-dualboot-prime4.sh" --check
 fi
 
 stage_local_mod() {
@@ -145,14 +145,14 @@ if [ "$FETCH_IMG" -eq 1 ]; then
 fi
 
 if [ "$MODE" = "install-deps" ]; then
-  "$SCRIPT_DIR/build-dualboot-prime4.sh" --install-deps --target=prime4 ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
+  bash "$SCRIPT_DIR/build-dualboot-prime4.sh" --install-deps --target=prime4 ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
   log "EngineX Dual OS Switch setup complete. Build offline/isolated with:"
   log "  ./scripts/build-enginex-prime4.sh"
   exit 0
 fi
 
 # 1. Run core DualBoot Engine Prime4 build for Denon Prime 4 (JC11)
-"$SCRIPT_DIR/build-dualboot-prime4.sh" --target=prime4 ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
+bash "$SCRIPT_DIR/build-dualboot-prime4.sh" --target=prime4 ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
 
 # 2. Assemble strict Dual OS Switch /data/enginex/rkb bundle
 OUT_DIR="$REPO_ROOT/deploy/prime4-enginex"

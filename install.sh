@@ -148,15 +148,15 @@ DEST="$(CDPATH= cd -- "$DEST" && pwd)"
 
 ensure_system_deps() {
     if [ "$SKIP_BUILD" -eq 0 ]; then
-        if ! "$REPO_ROOT/scripts/build-dualboot-prime4.sh" --check >/dev/null 2>&1; then
+        if ! bash "$REPO_ROOT/scripts/build-dualboot-prime4.sh" --check >/dev/null 2>&1; then
             if [ "$(id -u)" -eq 0 ]; then
                 echo "[+] checking/installing missing build dependencies & DirectFB 1.4.0 cache..."
-                "$REPO_ROOT/scripts/build-enginex-prime4.sh" --install-deps
+                bash "$REPO_ROOT/scripts/build-enginex-prime4.sh" --install-deps
             elif command -v sudo >/dev/null 2>&1; then
                 echo "[+] requesting sudo to install missing build dependencies..."
-                sudo "$REPO_ROOT/scripts/build-enginex-prime4.sh" --install-deps
+                sudo bash "$REPO_ROOT/scripts/build-enginex-prime4.sh" --install-deps
             else
-                echo "!! missing dependencies; run as root or install packages via scripts/build-enginex-prime4.sh --install-deps" >&2
+                echo "!! missing dependencies; run as root or install packages via bash scripts/build-enginex-prime4.sh --install-deps" >&2
                 exit 1
             fi
         fi
@@ -737,13 +737,13 @@ if [ "$SKIP_BUILD" -eq 0 ] && { [ -n "$XZ_ROOTFS_READY" ] || [ -n "$RX3_ROOTFS_R
     echo
     echo "[+] starting unified Prime 4 (EngineX Dual OS Switch) build..."
 
-    if ! "$REPO_ROOT/scripts/build-dualboot-prime4.sh" --check >/dev/null 2>&1; then
+    if ! bash "$REPO_ROOT/scripts/build-dualboot-prime4.sh" --check >/dev/null 2>&1; then
         if [ "$(id -u)" -eq 0 ]; then
             echo "[+] installing missing Ubuntu build dependencies..."
-            "$REPO_ROOT/scripts/build-enginex-prime4.sh" --install-deps
+            bash "$REPO_ROOT/scripts/build-enginex-prime4.sh" --install-deps
         else
             echo "!! missing build dependencies; run as root first:" >&2
-            echo "   sudo ./scripts/build-enginex-prime4.sh --install-deps" >&2
+            echo "   sudo bash ./scripts/build-enginex-prime4.sh --install-deps" >&2
             exit 1
         fi
     fi
@@ -788,7 +788,7 @@ if [ "$SKIP_BUILD" -eq 0 ] && { [ -n "$XZ_ROOTFS_READY" ] || [ -n "$RX3_ROOTFS_R
         [ "$REQUIRE_RX3_TOOLKIT" -eq 0 ] && RX3_TK_ARGS="$RX3_TK_ARGS --optional"
         [ -n "$RX3_TOOLKIT_SRC_OPT" ] && RX3_TK_ARGS="$RX3_TK_ARGS --src=$RX3_TOOLKIT_SRC_OPT"
         # shellcheck disable=SC2086
-        "$REPO_ROOT/scripts/build-rx3-toolkit.sh" $RX3_TK_ARGS
+        bash "$REPO_ROOT/scripts/build-rx3-toolkit.sh" $RX3_TK_ARGS
     elif [ -n "$RX3_ROOTFS_READY" ]; then
         echo "[=] skipping rx3-toolkit (--no-rx3-toolkit); XDJ-RX3 will run stock"
         rm -f "$REPO_ROOT/deploy/prime4/rx3toolkit.so" "$REPO_ROOT/deploy/prime4/rx3toolkit.manifest"
@@ -799,7 +799,7 @@ if [ "$SKIP_BUILD" -eq 0 ] && { [ -n "$XZ_ROOTFS_READY" ] || [ -n "$RX3_ROOTFS_R
 
     echo "[+] compiling shims, patched rbp-audio, DirectFB & packaging EngineX bundle..."
     # shellcheck disable=SC2086
-    "$REPO_ROOT/scripts/build-enginex-prime4.sh" $BUILD_ARGS
+    bash "$REPO_ROOT/scripts/build-enginex-prime4.sh" $BUILD_ARGS
     verify_built_bundle
 
 fi
@@ -813,7 +813,7 @@ package_dowgrania() {
     set -- --out="$DOWGRANIA"
     if [ -n "$RX3_ROOTFS_READY" ]; then set -- "$@" "--rx3=$RX3_ROOTFS_READY"; fi
     if [ -n "$XZ_ROOTFS_READY" ];  then set -- "$@" "--xz=$XZ_ROOTFS_READY"; fi
-    "$REPO_ROOT/scripts/package-dowgrania.sh" "$@"
+    sh "$REPO_ROOT/scripts/package-dowgrania.sh" "$@"
 }
 
 if package_dowgrania; then
