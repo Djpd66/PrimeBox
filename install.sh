@@ -192,7 +192,7 @@ verify_repo_patches() {
         f="$1"
         pat="$2"
         label="$3"
-        if [ ! -f "$REPO_ROOT/$f" ] || ! grep -q "$pat" "$REPO_ROOT/$f" 2>/dev/null; then
+        if [ ! -f "$REPO_ROOT/$f" ] || ! grep -q -F -- "$pat" "$REPO_ROOT/$f" 2>/dev/null; then
             echo "!! OUTDATED/MISSING FIX: $f ($label)" >&2
             PATCH_FAIL=1
         fi
