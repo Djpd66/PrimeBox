@@ -181,7 +181,7 @@ done
 # Fail loudly if required runtime binaries are missing so incomplete bundles
 # never silently trigger fallback to EngineX OS on the console.
 MISSING_ASSETS=()
-for req in fix-dev.sh usb-watch.sh knobshim2.so audioshim.so fbshim-tsc.so; do
+for req in fix-dev.sh usb-watch.sh powerbtn knobshim2.so audioshim.so fbshim-tsc.so; do
   [ -f "$RKB_OUT/assets/$req" ] || MISSING_ASSETS+=("$req")
 done
 if [ ! -f "$RKB_OUT/assets/rbp-audio" ] && [ ! -f "$RKB_OUT/assets/rbp-audio-rx3" ] && [ ! -f "$RKB_OUT/assets/rbp-audio-xz" ]; then
@@ -195,6 +195,21 @@ if [ "${#MISSING_ASSETS[@]}" -gt 0 ]; then
   err "Ensure firmware rootfs (RX3/XZ) and DirectFB source cache are available before building."
   exit 1
 fi
+for dfb_check in "$RKB_OUT/assets/libdirectfb_fbdev-rot16.so" "$RKB_OUT/assets/libdirectfb_fbdev-rot16-rx3.so" "$RKB_OUT/assets/libdirectfb_fbdev-rot16-xz.so"; do
+  [ -f "$dfb_check" ] || continue
+  if ! python3 - "$dfb_check" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+missing = [s for s in (b"SetRegion#", b"primaryUpdateRegion#") if s not in data]
+if missing:
+    print("Missing: " + ", ".join(m.decode() for m in missing), file=sys.stderr)
+    sys.exit(1)
+PY
+  then
+    err "Refusing to package stale DirectFB module $dfb_check (missing SetRegion# / primaryUpdateRegion#)"
+    exit 1
+  fi
+done
 
 # Link/copy cached EngineX release files if downloaded
 if [ -d "$ENGINEX_CACHE" ]; then

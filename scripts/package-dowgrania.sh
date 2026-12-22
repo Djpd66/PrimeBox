@@ -164,8 +164,8 @@ if [ -d "$RKB" ]; then
         find "$RKB/assets" -type f -exec chmod 0755 {} \; 2>/dev/null || true
     fi
     # Sprawdz komplet wymaganych binarek w assets/
-    for req in fix-dev.sh usb-watch.sh knobshim2.so audioshim.so fbshim-tsc.so; do
-        [ -f "$RKB/assets/$req" ] || warn "BRAK wymaganego pliku: $RKB/assets/$req (launch.sh zrobi fallback!)"
+    for req in fix-dev.sh usb-watch.sh powerbtn knobshim2.so audioshim.so fbshim-tsc.so; do
+        [ -f "$RKB/assets/$req" ] || warn "BRAK wymaganego pliku: $RKB/assets/$req (launch.sh zrobi fallback albo pominie funkcje!)"
     done
     if [ ! -f "$RKB/assets/rbp-audio" ] && [ ! -f "$RKB/assets/rbp-audio-rx3" ] && [ ! -f "$RKB/assets/rbp-audio-xz" ]; then
         warn "BRAK rbp-audio / rbp-audio-rx3 / rbp-audio-xz w $RKB/assets"
@@ -173,11 +173,28 @@ if [ -d "$RKB" ]; then
     if [ ! -f "$RKB/assets/libdirectfb_fbdev-rot16.so" ] && [ ! -f "$RKB/assets/libdirectfb_fbdev-rot16-rx3.so" ] && [ ! -f "$RKB/assets/libdirectfb_fbdev-rot16-xz.so" ]; then
         warn "BRAK libdirectfb_fbdev-rot16.so w $RKB/assets"
     fi
+    for dfb_so in "$RKB/assets/libdirectfb_fbdev-rot16.so" "$RKB/assets/libdirectfb_fbdev-rot16-rx3.so" "$RKB/assets/libdirectfb_fbdev-rot16-xz.so"; do
+        [ -f "$dfb_so" ] || continue
+        if command -v strings >/dev/null 2>&1; then
+            if strings "$dfb_so" 2>/dev/null | grep -q 'SetRegion#' && strings "$dfb_so" 2>/dev/null | grep -q 'primaryUpdateRegion#'; then
+                log "OK DirectFB $(basename "$dfb_so"): SetRegion# + primaryUpdateRegion# obecne"
+            else
+                warn "STARY/BLEDNY DirectFB $(basename "$dfb_so"): BRAK SetRegion# lub primaryUpdateRegion#!"
+            fi
+        elif grep -aq 'SetRegion#' "$dfb_so" 2>/dev/null && grep -aq 'primaryUpdateRegion#' "$dfb_so" 2>/dev/null; then
+            log "OK DirectFB $(basename "$dfb_so"): SetRegion# + primaryUpdateRegion# obecne"
+        else
+            warn "STARY/BLEDNY DirectFB $(basename "$dfb_so"): BRAK SetRegion# lub primaryUpdateRegion#!"
+        fi
+    done
     if [ -f "$RKB/assets/fix-dev.sh" ] && ! grep -q 'CHROOT=' "$RKB/assets/fix-dev.sh" 2>/dev/null; then
         warn "STARY fix-dev.sh wykryty w $RKB/assets — ignoruje CHROOT_DIR i psuje start XDJ-XZ!"
     fi
-    if [ -f "$RKB/assets/usb-watch.sh" ] && ! grep -q 'CHROOT_DIR' "$RKB/assets/usb-watch.sh" 2>/dev/null; then
-        warn "STARY usb-watch.sh wykryty w $RKB/assets — ignoruje CHROOT_DIR dla XDJ-XZ!"
+    if [ -f "$RKB/assets/usb-watch.sh" ] && ! grep -q 'dualboot_ejected' "$RKB/assets/usb-watch.sh" 2>/dev/null; then
+        warn "STARY usb-watch.sh wykryty w $RKB/assets — brak obslugi dual-slot USB/SD i bezpiecznego Eject!"
+    fi
+    if [ -f "$RKB/launch.sh" ] && ! grep -q 'powerbtn' "$RKB/launch.sh" 2>/dev/null; then
+        warn "STARY launch.sh wykryty w $RKB — brak startu przycisku zasilania powerbtn!"
     fi
 fi
 

@@ -23,6 +23,7 @@
 #   --skip-key       Download & unzip firmware zip(s) only (skip GPL & build)
 #   --key-only       Extract AES key(s) from GPL archive only (skip build)
 #   --force-key      Re-download GPL archives even if key file exists
+#   --clean-build    Clean stale build outputs (.cache/directfb-build, deploy/, DOWGRANIA/) before rebuilding
 #   --keep-gpl-tmp   Keep temporary unpacked GPL files in <output-dir>/.gpl-tmp-<model>
 #   -h, --help       Show this help
 set -eu
@@ -52,6 +53,7 @@ SKIP_FW=0
 SKIP_KEY=0
 SKIP_BUILD=0
 FORCE_KEY=0
+CLEAN_BUILD=0
 KEEP_GPL_TMP=0
 
 for arg in "$@"; do
@@ -61,9 +63,10 @@ for arg in "$@"; do
         --skip-key)     SKIP_KEY=1; SKIP_BUILD=1 ;;
         --key-only)     SKIP_FW=1; SKIP_BUILD=1 ;;
         --force-key)    FORCE_KEY=1 ;;
+        --clean-build)  CLEAN_BUILD=1 ;;
         --keep-gpl-tmp) KEEP_GPL_TMP=1 ;;
         -h|--help)
-            sed -n '2,25p' "$0" | sed 's/^# \?//'
+            sed -n '2,27p' "$0" | sed 's/^# \?//'
             exit 0
             ;;
         -*)
@@ -151,6 +154,75 @@ ensure_system_deps() {
     fi
 }
 
+verify_repo_patches() {
+    [ "$SKIP_BUILD" -eq 0 ] || return 0
+    PATCH_FAIL=0
+    check_file_marker() {
+        f="$1"
+        pat="$2"
+        label="$3"
+        if [ ! -f "$REPO_ROOT/$f" ] || ! grep -q "$pat" "$REPO_ROOT/$f" 2>/dev/null; then
+            echo "!! OUTDATED/MISSING FIX: $f ($label)" >&2
+            PATCH_FAIL=1
+        fi
+    }
+    check_file_marker "tools/build-directfb/directfb-1.4.0-fbdev.diff" "primaryUpdateRegion#" "DirectFB primaryUpdateRegion fix"
+    check_file_marker "tools/build-directfb/directfb-1.4.0-fbdev.diff" "SetRegion#" "DirectFB SetRegion trace/fix"
+    check_file_marker "scripts/shims/powerbtn.c" "KEY_POWER" "rear power button daemon"
+    check_file_marker "scripts/shims/knobshim2.c" "request_usb_eject" "Media Eject button handler"
+    check_file_marker "scripts/shims/knobshim2.c" "dualboot_eject_req" "safe eject IPC"
+    check_file_marker "scripts/shims/fbshim-tsc.c" "BTN_TOUCH" "touchscreen BTN_TOUCH fallback"
+    check_file_marker "scripts/shims/fbshim-tsc.c" "raw_ev" "touchscreen raw event diagnostics"
+    check_file_marker "scripts/device/usb-watch.sh" "dualboot_ejected" "dual-slot USB/SD + safe eject watcher"
+    check_file_marker "scripts/device/usb-watch.sh" "timeout_mode" "BusyBox timeout compatibility"
+    check_file_marker "scripts/device/enginex-rkb/launch.sh" "powerbtn" "powerbtn launcher hook"
+    check_file_marker "scripts/device/enginex-rkb/launch.sh" 'DFB_ROTATE="right"' "Prime 4 portrait rotation (right/270)"
+    check_file_marker "scripts/device/enginex-rkb/stop.sh" "p]owerbtn" "powerbtn stop hook"
+    if [ "$PATCH_FAIL" -ne 0 ]; then
+        echo "!! Repo files are out of date. Sync the latest repository files before running ./install.sh." >&2
+        exit 1
+    fi
+    echo "[+] pre-flight check OK: all current Prime 4 fixes present in repo"
+}
+
+verify_built_bundle() {
+    ASSETS_DIR="$REPO_ROOT/deploy/prime4-enginex/rkb/assets"
+    [ -d "$ASSETS_DIR" ] || { echo "!! missing $ASSETS_DIR after build" >&2; exit 1; }
+    for req in fix-dev.sh usb-watch.sh powerbtn knobshim2.so audioshim.so fbshim-tsc.so; do
+        [ -f "$ASSETS_DIR/$req" ] || { echo "!! missing built asset: $ASSETS_DIR/$req" >&2; exit 1; }
+    done
+    grep -q 'dualboot_ejected' "$ASSETS_DIR/usb-watch.sh" 2>/dev/null || {
+        echo "!! built usb-watch.sh is stale (missing dualboot_ejected)" >&2
+        exit 1
+    }
+    DFB_FOUND=0
+    for dfb_so in "$ASSETS_DIR/libdirectfb_fbdev-rot16.so" "$ASSETS_DIR/libdirectfb_fbdev-rot16-rx3.so" "$ASSETS_DIR/libdirectfb_fbdev-rot16-xz.so"; do
+        [ -f "$dfb_so" ] || continue
+        DFB_FOUND=1
+        if ! python3 - "$dfb_so" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+missing = [s for s in (b"SetRegion#", b"primaryUpdateRegion#") if s not in data]
+if missing:
+    print("Missing markers: " + ", ".join(m.decode() for m in missing), file=sys.stderr)
+    sys.exit(1)
+PY
+        then
+            echo "!! built DirectFB module is BROKEN/STALE: $dfb_so" >&2
+            exit 1
+        fi
+    done
+    [ "$DFB_FOUND" -eq 1 ] || { echo "!! no libdirectfb_fbdev-rot16*.so found in $ASSETS_DIR" >&2; exit 1; }
+    echo "[+] verified fresh build assets:"
+    for af in "$ASSETS_DIR/powerbtn" "$ASSETS_DIR/knobshim2.so" "$ASSETS_DIR/fbshim-tsc.so" "$ASSETS_DIR/usb-watch.sh" "$ASSETS_DIR"/libdirectfb_fbdev-rot16*.so; do
+        [ -f "$af" ] || continue
+        sz="$(wc -c < "$af" | tr -d ' ')"
+        h="$(sha256sum "$af" 2>/dev/null | awk '{print substr($1,1,12)}')"
+        printf '    [OK] %-34s %8s B  sha256:%s\n' "$(basename "$af")" "$sz" "${h:-n/a}"
+    done
+}
+
+verify_repo_patches
 ensure_system_deps
 
 download_file() {
@@ -628,11 +700,29 @@ if [ "$SKIP_BUILD" -eq 0 ] && { [ -n "$XZ_ROOTFS_READY" ] || [ -n "$RX3_ROOTFS_R
         fi
     fi
 
-    if [ ! -d "$REPO_ROOT/.cache/directfb-1.4.0" ] && command -v git >/dev/null 2>&1; then
-        echo "[+] caching DirectFB 1.4.0 source tree (.cache/directfb-1.4.0)..."
+    if [ "$CLEAN_BUILD" -eq 1 ]; then
+        echo "[+] --clean-build: clearing stale build caches (deploy/, DOWGRANIA/, .cache/directfb-build, .cache/libdirectfb_fbdev*.so)..."
+        rm -rf "$REPO_ROOT/deploy/prime4" "$REPO_ROOT/deploy/prime4-enginex" "$REPO_ROOT/DOWGRANIA" \
+               "$REPO_ROOT/.cache/directfb-build" "$REPO_ROOT/.cache/libdirectfb_fbdev"*.so
+        make -s -C "$REPO_ROOT/scripts/shims" clean 2>/dev/null || true
+    else
+        # Always drop stale DirectFB work tree and cached .so so updated diffs always rebuild cleanly
+        rm -rf "$REPO_ROOT/.cache/directfb-build" "$REPO_ROOT/.cache/libdirectfb_fbdev"*.so
+    fi
+
+    if [ ! -f "$REPO_ROOT/.cache/directfb-1.4.0/autogen.sh" ] && command -v git >/dev/null 2>&1; then
+        echo "[+] caching DirectFB 1.4.0 source tree (.cache/directfb-1.4.0, pinned commit)..."
+        rm -rf "$REPO_ROOT/.cache/directfb-1.4.0"
         mkdir -p "$REPO_ROOT/.cache"
         git clone --depth 1 --branch DIRECTFB_1_4_0 https://github.com/Distrotech/DirectFB.git \
             "$REPO_ROOT/.cache/directfb-1.4.0" || true
+        if [ -d "$REPO_ROOT/.cache/directfb-1.4.0/.git" ]; then
+            DFB_PIN="243d71d1cfa67ab3963590fe39b25d93a53333dc"
+            if [ "$(git -C "$REPO_ROOT/.cache/directfb-1.4.0" rev-parse HEAD 2>/dev/null || true)" != "$DFB_PIN" ]; then
+                git -C "$REPO_ROOT/.cache/directfb-1.4.0" fetch --depth 1 origin "$DFB_PIN" 2>/dev/null \
+                    && git -C "$REPO_ROOT/.cache/directfb-1.4.0" checkout -q FETCH_HEAD || true
+            fi
+        fi
     fi
 
     BUILD_ARGS=""
@@ -642,6 +732,7 @@ if [ "$SKIP_BUILD" -eq 0 ] && { [ -n "$XZ_ROOTFS_READY" ] || [ -n "$RX3_ROOTFS_R
     echo "[+] compiling shims, patched rbp-audio, DirectFB & packaging EngineX bundle..."
     # shellcheck disable=SC2086
     "$REPO_ROOT/scripts/build-enginex-prime4.sh" $BUILD_ARGS
+    verify_built_bundle
 
 fi
 
@@ -660,7 +751,15 @@ package_dowgrania() {
 if package_dowgrania; then
     cat <<'PL'
 =========================================================================
-GOTOWE. Folder DOWGRANIA/ zawiera wszystko do wgrania na Denon Prime 4.
+GOTOWE. Folder DOWGRANIA/ zawiera swiezo skompilowany i zweryfikowany
+komplet plikow na Denon Prime 4 (DirectFB SetRegion#+primaryUpdateRegion#,
+powerbtn, USB/SD dual-slot + Eject, dotyk BTN_TOUCH + diagnoza raw_ev).
+
+Przed wgraniem na czysto (NA PRIME 4 przez SSH) — bezpiecznie odmontuj
+stare bind-mounty zanim usuniesz katalogi:
+  systemctl stop enginex-rkb.service 2>/dev/null || true
+  for m in $(awk '$2 ~ /^\/data\/(rbx3-run|xz-run)(\/|$)/ {print $2}' /proc/mounts | sort -r); do umount "$m" || umount -l "$m"; done
+  rm -rf /data/rbx3-run /data/xz-run /data/enginex/rkb /data/fix-on-deck.sh
 
 Skopiuj przez WinSCP (tryb BINARNY, bez rozpakowywania na Windows):
   1) DOWGRANIA/data/rbx3-run      ->  /data/rbx3-run
@@ -673,11 +772,10 @@ Skopiuj przez WinSCP (tryb BINARNY, bez rozpakowywania na Windows):
 Nastepnie na konsoli (SSH):
      ssh root@<IP_KONSOLI> 'sh /data/fix-on-deck.sh'
 
-Skrypt odtworzy symlinki (Windows je gubi), sprawdzi CRLF/komplet plikow/fix-dev.sh,
-ustawi wlasciciela 0:0 i chmody (launch.sh/stop.sh 0755) oraz wykona
-enginex-rkb-switch validate.
-Po ewentualnym fallbacku sprawdz: /data/dualboot-launch.log oraz /data/rbp-p.log
-Po wszystkim: Control Center -> Dual Boot: EngineX / XDJ-RX3 / XDJ-XZ.
+Skrypt odtworzy symlinki, usunie ewentualne CRLF, zweryfikuje DirectFB
+(SetRegion# + primaryUpdateRegion#), powerbtn, usb-watch.sh, ustawi
+wlasciciela 0:0 i chmody (0755) oraz wykona enginex-rkb-switch validate.
+Po uruchomieniu: Control Center -> Dual Boot: EngineX / XDJ-RX3 / XDJ-XZ.
 
 Szczegoly (po polsku): DOWGRANIA/PRZECZYTAJ.txt
 =========================================================================

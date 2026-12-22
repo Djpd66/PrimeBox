@@ -537,6 +537,7 @@ fi
 # -----------------------------------------------------------------------------
 DFB_SO_OUT="$CACHE_DIR/libdirectfb_fbdev-rot16.so"
 if [ "$SKIP_DIRECTFB" -eq 0 ] && [ -n "$SHIM_SYSROOT" ]; then
+  rm -f "$DFB_SO_OUT" "$CACHE_DIR/libdirectfb_fbdev-rot16-rx3.so" "$CACHE_DIR/libdirectfb_fbdev-rot16-xz.so"
   if [ -z "$DIRECTFB_SRC" ]; then
     ensure_directfb_cache || true
     if [ -f "$CACHE_DIR/directfb-1.4.0/autogen.sh" ]; then
@@ -549,9 +550,14 @@ if [ "$SKIP_DIRECTFB" -eq 0 ] && [ -n "$SHIM_SYSROOT" ]; then
     DFB_PATCH="$REPO_ROOT/tools/build-directfb/directfb-1.4.0-fbdev.diff"
     DFB_IS_140=1
     if find "$DIRECTFB_SRC" -name '*.flux' -print -quit 2>/dev/null | grep -q .; then
-      DFB_IS_140=0
-      DFB_PATCH="$REPO_ROOT/tools/build-directfb/directfb-full.diff"
-      ensure_fluxcomp
+      err "DirectFB source $DIRECTFB_SRC contains .flux files (1.4.16), but only directfb-1.4.0-fbdev.diff includes primaryUpdateRegion/rotation fixes."
+      err "Remove .cache/directfb-1.4.16 and ensure .cache/directfb-1.4.0 (commit $DIRECTFB_COMMIT) is used."
+      exit 1
+    fi
+    if ! grep -q 'primaryUpdateRegion#' "$DFB_PATCH" 2>/dev/null || ! grep -q 'SetRegion#' "$DFB_PATCH" 2>/dev/null; then
+      err "Outdated DirectFB patch: $DFB_PATCH is missing primaryUpdateRegion# or SetRegion#!"
+      err "Update tools/build-directfb/directfb-1.4.0-fbdev.diff from the latest repository before building."
+      exit 1
     fi
     DFB_LOG="$CACHE_DIR/directfb-build.log"
     log "Building patched DirectFB fbdev module from $DIRECTFB_SRC (patch: $(basename "$DFB_PATCH"), log: $DFB_LOG)..."
@@ -563,6 +569,8 @@ if [ "$SKIP_DIRECTFB" -eq 0 ] && [ -n "$SHIM_SYSROOT" ]; then
       set -e
       cd "$DFB_WORK"
       patch -p1 --fuzz=0 < "$DFB_PATCH"
+      grep -q 'primaryUpdateRegion#' systems/fbdev/fbdev.c
+      grep -q 'SetRegion#' systems/fbdev/fbdev.c
 
       # Match Pioneer stock DFB_CORE_SYSTEM_ABI_VERSION (e.g. 9 for directfb-1.4-0 vs 10 in 1.4.16).
       STOCK_DFB_SYS="$(ls "$SHIM_SYSROOT"/usr/lib/directfb-1.4-*/systems/libdirectfb_fbdev.so 2>/dev/null | head -n 1 || true)"
@@ -826,7 +834,19 @@ CEOF
       err "$DFB_SO_OUT references unsupported glibc 2.34+/2.38+/time64 symbols: $BAD_DFB_SYM"
       exit 1
     fi
-    log "Built DirectFB module: $DFB_SO_OUT (GLIBC <= 2.7 & no __isoc23_/time64 verified)"
+    if ! python3 - "$DFB_SO_OUT" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+missing = [s for s in (b"SetRegion#", b"primaryUpdateRegion#") if s not in data]
+if missing:
+    print("Missing markers: " + ", ".join(m.decode() for m in missing), file=sys.stderr)
+    sys.exit(1)
+PY
+    then
+      err "$DFB_SO_OUT was built without SetRegion#/primaryUpdateRegion#!"
+      exit 1
+    fi
+    log "Built DirectFB module: $DFB_SO_OUT (GLIBC <= 2.7, no __isoc23_/time64, SetRegion# & primaryUpdateRegion# verified)"
     # Produce per-model SONAME-patched copies when RX3/XZ sysroots use .so.0 vs .so.6
     for pair in "rx3:$RX3_ROOTFS" "xz:$XZ_ROOTFS"; do
       m_id="${pair%%:*}"
