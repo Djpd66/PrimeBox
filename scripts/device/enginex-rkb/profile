@@ -11,3 +11,12 @@ USBWATCH_MODE=all
 JOG_PPR=512
 JOG_VERBOSE=0
 TEMPO_VERBOSE=0
+# Optional Tratosca/rx3-toolkit mod — XDJ-RX3 ONLY (ignored on XDJ-XZ).
+# Set DUALBOOT_RX3_TOOLKIT=0 or create /data/rx3-toolkit.off to disable.
+DUALBOOT_RX3_TOOLKIT=1
+DUALBOOT_RX3_TOOLKIT_AUTO_FALLBACK=1
+# On-screen HUD buttons on BOTH XDJ-RX3 and XDJ-XZ (USB/SD eject w/ internal-SATA lock + Settings)
+DUALBOOT_HUD=1
+DUALBOOT_HUD_POS=top-right
+
+

@@ -180,6 +180,10 @@ struct model_keys {
      int k_callrev;
      int k_trfwd;
      int k_trrev;
+     int k_searchfwd;
+     int k_searchrev;
+     int k_loophalf;
+     int k_loopdouble;
      int k_deckquant;
      int k_tagtrack;
 };
@@ -249,10 +253,21 @@ static const struct model_keys k_keys_rx3 = {
      .k_tap             = 0x4492,
      .k_effectquant     = 0x0493,
      .k_mic             = 0x0814,
-     .k_callfwd         = 0,
-     .k_callrev         = 0,
-     .k_trfwd           = 0,
-     .k_trrev           = 0,
+     /* Verified from XDJ-RX3 rbp KeyTestMode::keyLedMatrix @ 0x004d4960,
+      * PlayerInnards::onPhysicalKey & Player::asEventCode:
+      *   k_shift=0x4103, k_mt=0x4108 (MasterTempo), k_rev=0x410f (onKey_Reverse)
+      *   0x411f=onKey_SearchFwd, 0x4120=onKey_SearchRev
+      *   0x4214/0x4215=TrackSkip fwd/rev (cf. XZ 0x4212/0x4213, r8=4/3)
+      *   0x4322/0x4323=BeatJump/Call fwd/rev (EventCode 32/33, cf. XZ 0x4324/0x4325)
+      *   0x4124/0x4125=Loop 2X / 1/2X (EventCode 34/31) */
+     .k_callfwd         = 0x4322,
+     .k_callrev         = 0x4323,
+     .k_trfwd           = 0x4214,
+     .k_trrev           = 0x4215,
+     .k_searchfwd       = 0x411f,
+     .k_searchrev       = 0x4120,
+     .k_loophalf        = 0x4125,
+     .k_loopdouble      = 0x4124,
      .k_deckquant       = 0,
      .k_tagtrack        = 0,
 };
@@ -326,6 +341,14 @@ static const struct model_keys k_keys_xz = {
      .k_callrev         = 0x4325,
      .k_trfwd           = 0x4212,
      .k_trrev           = 0x4213,
+     /* Verified from XDJ-XZ rbp PlayerInnards::onPhysicalKey & Player::asEventCode:
+      *   0x4121=onKey_SearchFwd, 0x4122=onKey_SearchRev
+      *   0x4127=Loop 1/2X (EventCode 30, cf. RX3 0x4125=EventCode 31)
+      *   0x4126=Loop 2X   (EventCode 33, cf. RX3 0x4124=EventCode 34) */
+     .k_searchfwd       = 0x4121,
+     .k_searchrev       = 0x4122,
+     .k_loophalf        = 0x4127,
+     .k_loopdouble      = 0x4126,
      .k_deckquant       = 0x430c,
      .k_tagtrack        = 0x420c,
 };
@@ -333,9 +356,24 @@ static const struct model_keys k_keys_xz = {
 static struct model_keys g_keys;
 static struct dualboot_mixer_state *g_mixer = NULL;
 static struct dualboot_mixer_state  g_mixer_local;
+static int g_model_inited = 0;
+
+static void klog(const char *fmt, ...);
+
+static int addr_mapped(uintptr_t addr)
+{
+     if (addr < 0x10000UL)
+          return 0;
+     uintptr_t page = addr & ~(uintptr_t)4095UL;
+     unsigned char vec = 0;
+     long rc = syscall(SYS_mincore, (void *)page, 4096UL, &vec);
+     return rc == 0;
+}
 
 static void detect_target_model(void)
 {
+     if (g_model_inited)
+          return;
      const char *m = getenv("DUALBOOT_MODEL");
      if (m && (strcasecmp(m, "xz") == 0 || strcasecmp(m, "xdj-xz") == 0 ||
                strcasecmp(m, "xdjxz") == 0)) {
@@ -345,6 +383,7 @@ static void detect_target_model(void)
           g_model = MODEL_RX3;
           g_keys = k_keys_rx3;
      }
+     g_model_inited = 1;
 }
 
 #define KEY_MANAGER_OFF   100
@@ -364,15 +403,24 @@ static void *get_key_manager(void)
 {
      void **p;
      void *mgr;
+     static int warned_bad_mgr = 0;
      if (is_rbp_checked < 0)
           is_rbp_checked = is_rbp_process();
      if (!is_rbp_checked)
           return NULL;
+     if (!g_model_inited)
+          detect_target_model();
      p = (void **)(uintptr_t)g_keys.ui_obj_mgr_global;
-     if (!p)
+     if (!p || !addr_mapped((uintptr_t)p)) {
+          if (!warned_bad_mgr) {
+               warned_bad_mgr = 1;
+               klog("knobshim2: WARN ui_obj_mgr_global 0x%lx is not mapped (model=%s)\n",
+                    g_keys.ui_obj_mgr_global, g_model == MODEL_XZ ? "xz" : "rx3");
+          }
           return NULL;
+     }
      mgr = *p;
-     if (!mgr)
+     if (!mgr || !addr_mapped((uintptr_t)mgr + KEY_MANAGER_OFF))
           return NULL;
      return *(void **)((char *)mgr + KEY_MANAGER_OFF);
 }
@@ -431,6 +479,8 @@ static int g_deck_rch[2] = { 2, 3 };
 static int g_mixer_rch[2] = { 0, 1 };
 static int g_enable_led = 0;
 static int g_enable_oled = 0;
+static int g_enable_wheel = 0;
+static int g_wheel_brightness = 105; /* JC11 QML "High" = 105 (Low=15, Mid=70, High=105, Max=127) */
 static int g_enable_mixer_sysex = 0;
 static int g_oled_idle_s = 600;
 static volatile int g_bfx_user_routed = 0;
@@ -470,6 +520,12 @@ static void detect_device_profile(void)
           if (m2) g_mixer_rch[1] = db_atoi(m2) & 3;
           g_enable_led = getenv("PRIME4_LED") ? db_atoi(getenv("PRIME4_LED")) : 1;
           g_enable_oled = getenv("PRIME4_OLED") ? db_atoi(getenv("PRIME4_OLED")) : 1;
+          g_enable_wheel = getenv("PRIME4_WHEEL") ? db_atoi(getenv("PRIME4_WHEEL")) : 1;
+          if (getenv("PRIME4_WHEEL_BRIGHTNESS")) {
+               g_wheel_brightness = db_atoi(getenv("PRIME4_WHEEL_BRIGHTNESS"));
+               if (g_wheel_brightness < 0) g_wheel_brightness = 0;
+               if (g_wheel_brightness > 127) g_wheel_brightness = 127;
+          }
           g_enable_mixer_sysex = getenv("PRIME4_MIXER_SYSEX") ? db_atoi(getenv("PRIME4_MIXER_SYSEX")) : 1;
           if (getenv("PRIME4_OLED_IDLE_S"))
                g_oled_idle_s = db_atoi(getenv("PRIME4_OLED_IDLE_S"));
@@ -481,11 +537,11 @@ static void detect_device_profile(void)
           g_mixer_rch[1] = 1;
      }
 
-     klog("knobshim2: model=%s profile=%s deck_rch=[%d,%d] mixer_rch=[%d,%d] led=%d oled=%d\n",
+     klog("knobshim2: model=%s profile=%s deck_rch=[%d,%d] mixer_rch=[%d,%d] led=%d oled=%d wheel=%d\n",
           g_model == MODEL_XZ ? "XDJ-XZ" : "XDJ-RX3",
           g_profile == PROF_PRIME4 ? "JC11(Prime4)" : "JP11(PrimeGO)",
           g_deck_rch[0], g_deck_rch[1], g_mixer_rch[0], g_mixer_rch[1],
-          g_enable_led, g_enable_oled);
+          g_enable_led, g_enable_oled, g_enable_wheel);
 }
 
 /* ---- ALSA sequencer ---- */
@@ -507,13 +563,37 @@ struct seq_dest {
 static struct seq_dest out_dests[MAX_OUT_PORTS];
 static int out_dests_n = 0;
 
+/* Separate write-only destinations for Prime 4 Left/Right Wheel Displays (JC11_Display_Device.qml) */
+struct wheel_disp {
+     int present;
+     int client;
+     int port;
+     uint8_t dev_id;          /* 0x10 = Left, 0x11 = Right */
+     int last_pb;
+     char name[64];
+};
+static struct wheel_disp wheel_dests[2] = {
+     { 0, -1, -1, 0x10, -99999, {0} },
+     { 0, -1, -1, 0x11, -99999, {0} },
+};
+static int g_wheel_resend_step = 0;
+static unsigned long long g_wheel_next_resend_ms = 0;
+
 static int knob_scale = 1;
 static int jog_scale = 1;
 static int verbose = 0;
 
-static int is_denon_seq_name(const char *name)
+static int is_wheel_display_name(const char *name)
 {
      if (!name) return 0;
+     return strstr(name, "Wheel Display") != NULL ||
+            strstr(name, "wheel display") != NULL;
+}
+
+static int is_denon_seq_name(const char *name)
+{
+     if (!name || is_wheel_display_name(name))
+          return 0;
      return strstr(name, "PRIME") != NULL ||
             strstr(name, "Prime") != NULL ||
             strstr(name, "Control Surface") != NULL ||
@@ -584,6 +664,150 @@ static void seq_send_sysex(const uint8_t *data, size_t len)
           ev->dest.port = out_dests[i].port;
           (void)real_write(seq_fd, buf, sizeof(*ev) + len);
      }
+}
+
+static unsigned long long now_ms(void);
+
+/* ---- Prime 4 Left/Right Wheel Display (JC11_Display_Device.qml) ---- */
+static void wheel_send_sysex(int d, const uint8_t *data, size_t len)
+{
+     if (d < 0 || d > 1 || !wheel_dests[d].present)
+          return;
+     if (seq_fd < 0 || seq_out_port < 0 || !data || len == 0 || len > 128)
+          return;
+     uint8_t buf[sizeof(struct snd_seq_event) + 128];
+     struct snd_seq_event *ev = (struct snd_seq_event *)buf;
+     memset(ev, 0, sizeof(*ev));
+     ev->queue = SNDRV_SEQ_QUEUE_DIRECT;
+     ev->flags = SNDRV_SEQ_EVENT_LENGTH_VARIABLE;
+     ev->type = SNDRV_SEQ_EVENT_SYSEX;
+     ev->source.client = seq_client;
+     ev->source.port = seq_out_port;
+     ev->dest.client = wheel_dests[d].client;
+     ev->dest.port = wheel_dests[d].port;
+     ev->data.ext.len = (unsigned int)len;
+     ev->data.ext.ptr = NULL;
+     memcpy(buf + sizeof(*ev), data, len);
+     (void)real_write(seq_fd, buf, sizeof(*ev) + len);
+}
+
+static void wheel_send_pitch(int d, float angle01)
+{
+     if (d < 0 || d > 1 || !wheel_dests[d].present || !g_enable_wheel)
+          return;
+     if (seq_fd < 0 || seq_out_port < 0)
+          return;
+     /* Wrap normalized platter rotation angle into [0.0, 1.0) */
+     while (angle01 < 0.0f) angle01 += 1.0f;
+     while (angle01 >= 1.0f) angle01 -= 1.0f;
+     int pb = (int)(angle01 * 16383.0f) - 8192;
+     if (pb < -8192) pb = -8192;
+     if (pb > 8191) pb = 8191;
+     if (pb == wheel_dests[d].last_pb)
+          return;
+     wheel_dests[d].last_pb = pb;
+     struct snd_seq_event ev;
+     memset(&ev, 0, sizeof(ev));
+     ev.queue = SNDRV_SEQ_QUEUE_DIRECT;
+     ev.flags = SNDRV_SEQ_EVENT_LENGTH_FIXED;
+     ev.type = SNDRV_SEQ_EVENT_PITCHBEND;
+     ev.source.client = seq_client;
+     ev.source.port = seq_out_port;
+     ev.dest.client = wheel_dests[d].client;
+     ev.dest.port = wheel_dests[d].port;
+     ev.data.control.channel = 0; /* regular platter position indicator */
+     ev.data.control.value = pb;
+     (void)real_write(seq_fd, &ev, sizeof(ev));
+}
+
+static void wheel_set_element_argb(int d, uint8_t elem, uint8_t a, uint8_t r, uint8_t g, uint8_t b)
+{
+     if (d < 0 || d > 1 || !wheel_dests[d].present)
+          return;
+     uint8_t msg[19] = {
+          0xF0, 0x00, 0x02, 0x0B, wheel_dests[d].dev_id, 0x08, 0x0B, 0x00, 0x09,
+          elem,
+          (uint8_t)((a >> 4) & 0x0F), (uint8_t)(a & 0x0F),
+          (uint8_t)((r >> 4) & 0x0F), (uint8_t)(r & 0x0F),
+          (uint8_t)((g >> 4) & 0x0F), (uint8_t)(g & 0x0F),
+          (uint8_t)((b >> 4) & 0x0F), (uint8_t)(b & 0x0F),
+          0xF7
+     };
+     wheel_send_sysex(d, msg, sizeof(msg));
+}
+
+static void prime4_wheel_apply_state(int d, int deck_num, int send_brightness)
+{
+     if (g_profile != PROF_PRIME4 || !g_enable_wheel || d < 0 || d > 1 || !wheel_dests[d].present)
+          return;
+     uint8_t id = wheel_dests[d].dev_id;
+
+     if (send_brightness) {
+          uint8_t br[11] = {
+               0xF0, 0x00, 0x02, 0x0B, id, 0x08, 0x7C, 0x00, 0x01,
+               (uint8_t)(g_wheel_brightness & 0x7F), 0xF7
+          };
+          wheel_send_sysex(d, br, sizeof(br));
+     }
+
+     /* Ring/deck colors matching Prime 4 / RX3 deck identity */
+     uint8_t rr = 0, rg = 231, rb = 113; /* Deck 1 green (#01e771) */
+     uint8_t text_idx = 0x06;            /* "1" in JC11 loopTextToIndex() */
+     if (deck_num == 2) {
+          rr = 0; rg = 152; rb = 255;    /* Deck 2 blue */
+          text_idx = 0x07;               /* "2" */
+     } else if (deck_num == 3) {
+          rr = 255; rg = 96; rb = 24;    /* Deck 3 orange */
+          text_idx = 0x10;               /* "3" */
+     } else if (deck_num == 4) {
+          rr = 255; rg = 48; rb = 144;   /* Deck 4 magenta */
+          text_idx = 0x08;               /* "4" */
+     }
+
+     /* Elements per JC11_Display_Device.qml:
+      *   2=Platter Ring, 3=Platter Indicator, 4=Slip Ring, 5=Slip Indicator, 8=Loop/Layer Text */
+     wheel_set_element_argb(d, 2, 0xFF, rr, rg, rb);
+     wheel_set_element_argb(d, 3, 0xFF, 0xFF, 0xFF, 0xFF);
+     wheel_set_element_argb(d, 4, 0x40, 0x00, 0x00, 0x00);
+     wheel_set_element_argb(d, 5, 0xFF, rr, rg, rb);
+     wheel_set_element_argb(d, 8, 0xFF, 0xFF, 0xFF, 0xFF);
+
+     /* Disable Denon headphones standby logo (sec0 bit1=0),
+      * enable platter position ring+needle (sec0 bit2=1),
+      * enable center deck number text (sec1 bit1=1), artIdx=0 */
+     uint8_t elems[14] = {
+          0xF0, 0x00, 0x02, 0x0B, id, 0x08, 0x0A, 0x00, 0x04,
+          0x04, /* sec0: platterPosition ON, logo OFF, artwork OFF */
+          0x02, /* sec1: loopAndLayerText ON */
+          0x00, /* artIdx: none */
+          text_idx,
+          0xF7
+     };
+     wheel_send_sysex(d, elems, sizeof(elems));
+}
+
+static void prime4_wheel_init(void)
+{
+     if (g_profile != PROF_PRIME4 || !g_enable_wheel)
+          return;
+     static const uint8_t inquiry[] = { 0xF0, 0x7E, 0x00, 0x06, 0x01, 0xF7 };
+     for (int d = 0; d < 2; d++) {
+          if (!wheel_dests[d].present)
+               continue;
+          uint8_t start_decode[10] = {
+               0xF0, 0x00, 0x02, 0x0B, wheel_dests[d].dev_id, 0x08, 0x10, 0x00, 0x00, 0xF7
+          };
+          wheel_send_sysex(d, inquiry, sizeof(inquiry));
+          wheel_send_sysex(d, start_decode, sizeof(start_decode));
+          prime4_wheel_apply_state(d, d == 0 ? 1 : 2, 1);
+          wheel_dests[d].last_pb = -99999;
+          wheel_send_pitch(d, 0.0f);
+          klog("knobshim2: Wheel Display %s (%d:%d id=0x%02x) initialized (logo OFF, platter ON)\n",
+               d == 0 ? "Left" : "Right",
+               wheel_dests[d].client, wheel_dests[d].port, wheel_dests[d].dev_id);
+     }
+     g_wheel_resend_step = 1;
+     g_wheel_next_resend_ms = now_ms() + 1800ULL;
 }
 
 static void prime4_send_rgb(int ch, int idx, int r, int g, int b)
@@ -864,7 +1088,6 @@ static void prime4_reset_deck_pads(int d)
      prime4_sync_pad_leds(d);
 }
 
-static unsigned long long now_ms(void);
 
 static void prime4_mark_oled(int screen)
 {
@@ -886,37 +1109,70 @@ static void prime4_sync_fx_leds(void)
 {
      if (g_profile != PROF_PRIME4 || !g_enable_led || out_dests_n == 0)
           return;
-     /* FX1 steady LEDs (EngineX prime4-steady-leds pattern: 127 active, 1 dim) */
-     seq_send_note(6, 6, p4_fx.bfx_on ? 127 : 1);
-     seq_send_note(6, 7, p4_fx.tap_flash ? 127 : 1);
-     seq_send_note(6, 9, p4_fx.beat_idx > 0 ? 127 : 1);
-     seq_send_note(6, 10, p4_fx.beat_idx < 8 ? 127 : 1);
+     /* FX1 steady LEDs (Prime 4 mono LEDs: 127 active, 0 OFF) */
+     seq_send_note(6, 6, p4_fx.bfx_on ? 127 : 0);
+     seq_send_note(6, 7, p4_fx.tap_flash ? 127 : 0);
+     seq_send_note(6, 9, p4_fx.beat_idx > 0 ? 127 : 0);
+     seq_send_note(6, 10, p4_fx.beat_idx < 8 ? 127 : 0);
 
      /* FX2 steady LEDs: Sound Color FX enable, Quantize, synced Beat -/+ */
-     seq_send_note(7, 6, p4_fx.cfx_on ? 127 : 1);
-     seq_send_note(7, 7, p4_fx.quant_on ? 127 : 1);
-     seq_send_note(7, 9, p4_fx.beat_idx > 0 ? 127 : 1);
-     seq_send_note(7, 10, p4_fx.beat_idx < 8 ? 127 : 1);
+     seq_send_note(7, 6, p4_fx.cfx_on ? 127 : 0);
+     seq_send_note(7, 7, p4_fx.quant_on ? 127 : 0);
+     seq_send_note(7, 9, p4_fx.beat_idx > 0 ? 127 : 0);
+     seq_send_note(7, 10, p4_fx.beat_idx < 8 ? 127 : 0);
 
-     /* Global Sweep FX buttons (ch 15 Note 12..15) */
+     /* Global Sweep FX buttons (ch 15 Note 12..15): 0=OFF prevents spurious Noise/inactive glow */
      for (int i = 0; i < 4; i++) {
           int active = (p4_fx.cfx_on && p4_fx.cfx_idx == i);
-          seq_send_note(15, 12 + i, active ? 127 : 1);
+          seq_send_note(15, 12 + i, active ? 127 : 0);
      }
 
      /* Mixer Ch1..Ch4 FX1 Assign buttons (Note 1) */
      for (int c = 0; c < 4; c++)
-          seq_send_note(c, 1, (p4_fx.bfx_ch_idx == c) ? 127 : 1);
+          seq_send_note(c, 1, (p4_fx.bfx_ch_idx == c) ? 127 : 0);
 
-     /* Deck Select RGB LEDs (ch 15 Note 28..31) */
-     prime4_send_rgb(15, 28, p4_fx.left_alt_deck  ? 127 : 0, p4_fx.left_alt_deck  ? 48 : 127, 24);
-     prime4_send_rgb(15, 29, p4_fx.right_alt_deck ? 127 : 0, p4_fx.right_alt_deck ? 24 : 64,  127);
-     prime4_send_rgb(15, 30, p4_fx.left_alt_deck  ? 127 : 8, p4_fx.left_alt_deck  ? 48 : 8,   16);
-     prime4_send_rgb(15, 31, p4_fx.right_alt_deck ? 127 : 8, p4_fx.right_alt_deck ? 24 : 8,   32);
+     /* Deck Select RGB LEDs (ch 15 Note 28..31): light active deck clearly, dim/off inactive */
+     prime4_send_rgb(15, 28, 0, p4_fx.left_alt_deck  ? 0 : 127, p4_fx.left_alt_deck  ? 0 : 24);
+     prime4_send_rgb(15, 29, 0, p4_fx.right_alt_deck ? 0 : 64,  p4_fx.right_alt_deck ? 0 : 127);
+     prime4_send_rgb(15, 30, p4_fx.left_alt_deck  ? 127 : 0, p4_fx.left_alt_deck  ? 48 : 0, 0);
+     prime4_send_rgb(15, 31, p4_fx.right_alt_deck ? 127 : 0, p4_fx.right_alt_deck ? 24 : 0, p4_fx.right_alt_deck ? 64 : 0);
+}
+
+static unsigned long long g_oled_banner_until_ms = 0;
+static char g_oled_banner[4][24];
+
+static void prime4_show_banner(const char *s0, const char *s1, const char *s2, const char *s3,
+                               unsigned long long dur_ms)
+{
+     if (g_profile != PROF_PRIME4 || !g_enable_oled)
+          return;
+     snprintf(g_oled_banner[0], sizeof(g_oled_banner[0]), "%s", s0 ? s0 : "");
+     snprintf(g_oled_banner[1], sizeof(g_oled_banner[1]), "%s", s1 ? s1 : "");
+     snprintf(g_oled_banner[2], sizeof(g_oled_banner[2]), "%s", s2 ? s2 : "");
+     snprintf(g_oled_banner[3], sizeof(g_oled_banner[3]), "%s", s3 ? s3 : "");
+     g_oled_banner_until_ms = now_ms() + dur_ms;
+     p4_fx.blanked = 0;
+     for (int s = 0; s < 4; s++)
+          prime4_mark_oled(s);
+}
+
+static void prime4_clear_banner(void)
+{
+     if (g_oled_banner_until_ms == 0)
+          return;
+     g_oled_banner_until_ms = 0;
+     for (int s = 0; s < 4; s++)
+          prime4_mark_oled(s);
 }
 
 static void prime4_format_oled(int screen, char *text_out, size_t cap, int *m_start, int *m_end)
 {
+     if (screen >= 0 && screen < 4 && g_oled_banner_until_ms > 0 && now_ms() < g_oled_banner_until_ms) {
+          snprintf(text_out, cap, "%.23s", g_oled_banner[screen]);
+          *m_start = 0;
+          *m_end = 127;
+          return;
+     }
      switch (screen) {
      case 0: /* FX1 SELECT: Beat FX Name + slot gauge */
           snprintf(text_out, cap, "%s", k_bfx_names[p4_fx.bfx_idx]);
@@ -955,10 +1211,18 @@ static void prime4_format_oled(int screen, char *text_out, size_t cap, int *m_st
           int ls = g_mixer ? g_mixer->left_strip : 0;
           int cv = p4_fx.ch_color[ls & 3];
           int d = cv - 64;
-          if (d >= -4 && d <= 4)
-               snprintf(text_out, cap, "D%d: C%s", (ls == 2) ? 3 : 1, p4_fx.quant_on ? " Q" : "");
-          else
-               snprintf(text_out, cap, "D%d:%+d", (ls == 2) ? 3 : 1, d);
+          int strip_num = (ls == 2) ? 3 : 1;
+          if (g_model == MODEL_RX3) {
+               if (d >= -4 && d <= 4)
+                    snprintf(text_out, cap, "D1>C%d%s", strip_num, p4_fx.quant_on ? " Q" : "");
+               else
+                    snprintf(text_out, cap, "C%d:%+d", strip_num, d);
+          } else {
+               if (d >= -4 && d <= 4)
+                    snprintf(text_out, cap, "D%d: C%s", strip_num, p4_fx.quant_on ? " Q" : "");
+               else
+                    snprintf(text_out, cap, "D%d:%+d", strip_num, d);
+          }
           *m_start = (cv < 64) ? cv : 64;
           *m_end = (cv > 64) ? cv : 64;
           if (*m_end - *m_start < 4) { *m_start = 62; *m_end = 66; }
@@ -968,10 +1232,18 @@ static void prime4_format_oled(int screen, char *text_out, size_t cap, int *m_st
           int rs = g_mixer ? g_mixer->right_strip : 1;
           int cv = p4_fx.ch_color[rs & 3];
           int d = cv - 64;
-          if (d >= -4 && d <= 4)
-               snprintf(text_out, cap, "D%d: C", (rs == 3) ? 4 : 2);
-          else
-               snprintf(text_out, cap, "D%d:%+d", (rs == 3) ? 4 : 2, d);
+          int strip_num = (rs == 3) ? 4 : 2;
+          if (g_model == MODEL_RX3) {
+               if (d >= -4 && d <= 4)
+                    snprintf(text_out, cap, "D2>C%d", strip_num);
+               else
+                    snprintf(text_out, cap, "C%d:%+d", strip_num, d);
+          } else {
+               if (d >= -4 && d <= 4)
+                    snprintf(text_out, cap, "D%d: C", strip_num);
+               else
+                    snprintf(text_out, cap, "D%d:%+d", strip_num, d);
+          }
           *m_start = (cv < 64) ? cv : 64;
           *m_end = (cv > 64) ? cv : 64;
           if (*m_end - *m_start < 4) { *m_start = 62; *m_end = 66; }
@@ -999,8 +1271,11 @@ static void prime4_oled_flush(int force)
           return;
      unsigned long long t = now_ms();
 
+     if (g_oled_banner_until_ms > 0 && t >= g_oled_banner_until_ms)
+          prime4_clear_banner();
+
      /* Idle burn-in blanking (default 10 minutes, matches EngineX / JC11 QML) */
-     if (g_oled_idle_s > 0 && p4_fx.last_midi_ms > 0 && !p4_fx.blanked) {
+     if (g_oled_idle_s > 0 && p4_fx.last_midi_ms > 0 && !p4_fx.blanked && g_oled_banner_until_ms == 0) {
           if ((unsigned long long)(long long)(t - p4_fx.last_midi_ms) >=
               (unsigned long long)g_oled_idle_s * 1000ULL) {
                for (int s = 0; s < 8; s++)
@@ -1054,7 +1329,8 @@ static void prime4_hw_init(void)
      seq_send_sysex(ctrl_init, sizeof(ctrl_init));
 
      if (g_enable_mixer_sysex) {
-          /* JC11_Mixer_Device.qml: enable mixer LED control & normal standalone USB mode */
+          /* JC11_Mixer_Device.qml: inquiry, channel assign, clear notes, LED ctrl & normal USB mode */
+          static const uint8_t inquiry[] = { 0xF0, 0x7E, 0x00, 0x06, 0x01, 0xF7 };
           static const uint8_t mix_led[] = {
                0xF0, 0x00, 0x02, 0x0B, 0x00, 0x08, 0x65, 0x00, 0x01, 0x01, 0xF7
           };
@@ -1064,16 +1340,24 @@ static void prime4_hw_init(void)
           static const uint8_t mix_zone[] = {
                0xF0, 0x00, 0x02, 0x0B, 0x00, 0x08, 0x64, 0x00, 0x01, 0x01, 0xF7
           };
+          static const uint8_t mix_cue_query[] = {
+               0xF0, 0x00, 0x02, 0x0B, 0x00, 0x08, 0x4D, 0x00, 0x00, 0xF7
+          };
+          seq_send_sysex(inquiry, sizeof(inquiry));
           seq_send_sysex(mix_led, sizeof(mix_led));
           seq_send_sysex(mix_usb_normal, sizeof(mix_usb_normal));
           seq_send_sysex(mix_zone, sizeof(mix_zone));
-          for (int c = 0; c < 4; c++)
+          seq_send_sysex(mix_cue_query, sizeof(mix_cue_query));
+          for (int c = 0; c < 4; c++) {
                seq_send_cc(c, 0x48, c);
+               seq_send_note(0, 0x15 + c, 0);
+          }
      }
 
      if (g_enable_led) {
-          /* Light Split Cue & baseline FX indicators */
-          seq_send_note(15, 11, 1);
+          /* Start Split Cue, Eject, KeyLock, Censor OFF (vel 0, not 1 which glows green on JC11!) */
+          seq_send_note(15, 11, 0);
+          seq_send_note(15, 20, 0);
           /* Deck 1 (Left, Green) and Deck 2 (Right, Blue) cues/loads */
           prime4_send_rgb(g_deck_rch[0], 1, 0, 127, 32);
           prime4_send_rgb(g_deck_rch[1], 2, 0, 64, 127);
@@ -1082,18 +1366,26 @@ static void prime4_hw_init(void)
           /* Symmetric performance pad & mode button LEDs on both decks */
           prime4_sync_pad_leds(0);
           prime4_sync_pad_leds(1);
-          seq_send_note(g_deck_rch[0], 10, 1);
-          seq_send_note(g_deck_rch[0], 9, 1);
-          seq_send_note(g_deck_rch[1], 10, 1);
-          seq_send_note(g_deck_rch[1], 9, 1);
+          for (int d = 0; d < 2; d++) {
+               seq_send_note(g_deck_rch[d], 1, 0);   /* Censor off */
+               seq_send_note(g_deck_rch[d], 9, 0);   /* Cue off */
+               seq_send_note(g_deck_rch[d], 10, 0);  /* Play off */
+               seq_send_note(g_deck_rch[d], 34, 0);  /* KeyLock off */
+          }
+          for (int c = 0; c < 4; c++) {
+               seq_send_note(c, 13, 0); /* PFL off */
+               seq_send_note(c, 15, 0); /* XF Assign off */
+          }
      }
 
      p4_fx.last_midi_ms = now_ms();
      prime4_sync_fx_leds();
      prime4_invalidate_oleds();
      prime4_oled_flush(1);
+     prime4_wheel_init();
 
-     klog("knobshim2: Prime 4 SysEx/LED/8-OLED dynamic FX UI initialized (%d dests)\n", out_dests_n);
+     klog("knobshim2: Prime 4 SysEx/LED/8-OLED/WheelDisplay initialized (%d dests, wheel L=%d R=%d)\n",
+          out_dests_n, wheel_dests[0].present, wheel_dests[1].present);
 }
 
 static void seq_setup(void)
@@ -1154,6 +1446,34 @@ static void seq_setup(void)
      while (real_ioctl(seq_fd, SNDRV_SEQ_IOCTL_QUERY_NEXT_CLIENT, &cinfo) == 0) {
           if (cinfo.client == seq_client || cinfo.client == 0)
                continue;
+          if (is_wheel_display_name(cinfo.name)) {
+               int widx = (strstr(cinfo.name, "Right") || strstr(cinfo.name, "right")) ? 1 : 0;
+               memset(&pinfo, 0, sizeof(pinfo));
+               pinfo.addr.client = cinfo.client;
+               pinfo.addr.port = -1;
+               while (real_ioctl(seq_fd, SNDRV_SEQ_IOCTL_QUERY_NEXT_PORT, &pinfo) == 0) {
+                    if ((pinfo.capability & SNDRV_SEQ_PORT_CAP_WRITE) &&
+                        seq_out_port >= 0 && !wheel_dests[widx].present) {
+                         memset(&sub, 0, sizeof(sub));
+                         sub.sender.client = seq_client;
+                         sub.sender.port = seq_out_port;
+                         sub.dest = pinfo.addr;
+                         sub.queue = SNDRV_SEQ_QUEUE_DIRECT;
+                         if (real_ioctl(seq_fd, SNDRV_SEQ_IOCTL_SUBSCRIBE_PORT, &sub) == 0) {
+                              wheel_dests[widx].present = 1;
+                              wheel_dests[widx].client = pinfo.addr.client;
+                              wheel_dests[widx].port = pinfo.addr.port;
+                              wheel_dests[widx].dev_id = (widx == 0) ? 0x10 : 0x11;
+                              snprintf(wheel_dests[widx].name, sizeof(wheel_dests[widx].name),
+                                       "%s", cinfo.name);
+                              klog("knobshim2: bound %s Wheel Display -> %d:%d ('%s')\n",
+                                   widx == 0 ? "Left" : "Right",
+                                   pinfo.addr.client, pinfo.addr.port, cinfo.name);
+                         }
+                    }
+               }
+               continue;
+          }
           int match = is_denon_seq_name(cinfo.name) || cinfo.client == SURFACE_CLIENT;
           if (!match)
                continue;
@@ -1308,6 +1628,88 @@ static unsigned long long now_ms(void)
 }
 
 static int shift_down = 0;
+static int shift_deck[2] = { 0, 0 };
+static int keylock_state[2] = { 0, 0 };
+static int g_bend_dir[2] = { 0, 0 }; /* -1 down, 0 off, +1 up */
+static int g_bend_shift_key[2] = { 0, 0 }; /* 0=none, 1=tempo_range, 2=master */
+static int g_skip_held_key[2][2] = { {0, 0}, {0, 0} }; /* [deck][0=prev,1=next] */
+static float g_bend_speed = 0.22f;
+static int g_jog_shift_mult = 12;
+
+static volatile unsigned long long g_view_pressed_ms = 0;
+static volatile int g_view_long_fired = 0;
+static volatile unsigned long long g_view_auto_src_ms = 0;
+static volatile unsigned long long g_menu_hold_until_ms = 0;
+static volatile unsigned long long g_eject_armed_until_ms = 0;
+
+static int is_any_shift(void)
+{
+     return shift_down || shift_deck[0] || shift_deck[1];
+}
+
+static int is_deck_shift(int idx)
+{
+     if (idx >= 0 && idx < 2 && shift_deck[idx])
+          return 1;
+     return shift_down;
+}
+
+static void start_utility_menu_hold(unsigned long long hold_ms)
+{
+     unsigned long long t = now_ms();
+     if (g_menu_hold_until_ms == 0)
+          send_rx_key(g_keys.k_menu, OP_PRESS, CH_GLOBAL, 0);
+     g_menu_hold_until_ms = t + hold_ms;
+     klog("knobshim2: opening UTILITY menu (k_menu=0x%04x held %llums)\n",
+          g_keys.k_menu, hold_ms);
+}
+
+static void poll_hud_menu_req(void)
+{
+     int fd = real_open("/tmp/dualboot_menu_req", O_RDONLY);
+     if (fd >= 0) {
+          real_close(fd);
+          (void)syscall(SYS_unlink, "/tmp/dualboot_menu_req");
+          klog("knobshim2: on-screen HUD settings request received (model=%s)\n",
+               g_model == MODEL_XZ ? "xz" : "rx3");
+          start_utility_menu_hold(1300);
+     }
+
+     int cfd = real_open("/tmp/dualboot_hud_cmd", O_RDONLY);
+     if (cfd < 0)
+          return;
+     char cmd[32];
+     ssize_t n = real_read(cfd, cmd, sizeof(cmd) - 1);
+     real_close(cfd);
+     (void)syscall(SYS_unlink, "/tmp/dualboot_hud_cmd");
+     if (n <= 0)
+          return;
+     cmd[n] = '\0';
+     while (n > 0 && (cmd[n - 1] == '\n' || cmd[n - 1] == '\r' || cmd[n - 1] == ' '))
+          cmd[--n] = '\0';
+
+     int key = 0;
+     int ch = CH_GLOBAL;
+     if (strcmp(cmd, "source") == 0) {
+          key = g_keys.k_source; ch = CH_BROWSE_SIDE;
+     } else if (strcmp(cmd, "info") == 0) {
+          key = g_keys.k_info; ch = CH_GLOBAL;
+     } else if (strcmp(cmd, "taglist") == 0) {
+          key = g_keys.k_taglist; ch = CH_GLOBAL;
+     } else if (strcmp(cmd, "link") == 0) {
+          key = g_keys.k_link; ch = CH_BROWSE_SIDE;
+     } else if (strcmp(cmd, "rekordbox") == 0) {
+          key = g_keys.k_rekordbox; ch = CH_BROWSE_SIDE;
+     } else if (strcmp(cmd, "mic") == 0) {
+          key = g_keys.k_mic; ch = CH_GLOBAL;
+     }
+     if (key != 0) {
+          send_rx_key(key, OP_PRESS, ch, 0);
+          send_rx_key(key, OP_RELEASE, ch, 0);
+          klog("knobshim2: HUD cmd '%s' -> key=0x%04x ch=%d (model=%s)\n",
+               cmd, key, ch, g_model == MODEL_XZ ? "xz" : "rx3");
+     }
+}
 
 /* ---------- event handlers ---------- */
 
@@ -1336,9 +1738,10 @@ static int has_usb_slot_rb(int slot)
 
 static int source_menu_with_usb1(void)
 {
-     uint32_t mode = (g_model == MODEL_XZ)
-          ? *(volatile uint32_t *)0x0224e5f4
-          : *(volatile uint32_t *)0x326f8b8;
+     uintptr_t mode_addr = (g_model == MODEL_XZ) ? 0x0224e5f4UL : 0x326f8b8UL;
+     if (!addr_mapped(mode_addr))
+          return 0;
+     uint32_t mode = *(volatile uint32_t *)mode_addr;
      if (mode != 12)   /* browseMode != 12 (Source screen) */
           return 0;
      if (!has_usb_slot_rb(1) && !has_usb_slot_rb(2))
@@ -1362,19 +1765,19 @@ static void prime4_select_cfx(int idx, int allow_toggle)
 {
      if (idx < 0) idx = 0;
      if (idx > 5) idx = 5;
+     int max_ch = (g_model == MODEL_XZ) ? 4 : 2;
+     int fxkey = g_cfx_keys[idx];
      if (allow_toggle && p4_fx.cfx_on && p4_fx.cfx_idx == idx) {
-          int fxkey = g_cfx_keys[idx];
-          send_rx_key(fxkey, OP_PRESS, 1, 0);
-          send_rx_key(fxkey, OP_RELEASE, 1, 0);
-          send_rx_key(fxkey, OP_PRESS, 2, 0);
-          send_rx_key(fxkey, OP_RELEASE, 2, 0);
+          for (int sch = 1; sch <= max_ch; sch++) {
+               send_rx_key(fxkey, OP_PRESS, sch, 0);
+               send_rx_key(fxkey, OP_RELEASE, sch, 0);
+          }
           p4_fx.cfx_on = 0;
      } else {
-          int fxkey = g_cfx_keys[idx];
-          send_rx_key(fxkey, OP_PRESS, 1, 0);
-          send_rx_key(fxkey, OP_RELEASE, 1, 0);
-          send_rx_key(fxkey, OP_PRESS, 2, 0);
-          send_rx_key(fxkey, OP_RELEASE, 2, 0);
+          for (int sch = 1; sch <= max_ch; sch++) {
+               send_rx_key(fxkey, OP_PRESS, sch, 0);
+               send_rx_key(fxkey, OP_RELEASE, sch, 0);
+          }
           p4_fx.cfx_idx = idx;
           p4_fx.cfx_on = 1;
      }
@@ -1394,7 +1797,8 @@ static void update_mixer_note(int ch, int note, int on)
           g_mixer->split_cue = !g_mixer->split_cue;
           g_mixer->seq++;
           if (g_profile == PROF_PRIME4 && g_enable_led)
-               seq_send_note(15, 11, g_mixer->split_cue ? 127 : 1);
+               seq_send_note(15, 11, g_mixer->split_cue ? 127 : 0);
+          klog("knobshim2: SPLIT cue -> %d\n", g_mixer->split_cue);
           return;
      }
      if (ch >= 0 && ch < 4) {
@@ -1402,13 +1806,13 @@ static void update_mixer_note(int ch, int note, int on)
                g_mixer->pfl[ch] = !g_mixer->pfl[ch];
                g_mixer->seq++;
                if (g_profile == PROF_PRIME4 && g_enable_led)
-                    seq_send_note(ch, 13, g_mixer->pfl[ch] ? 127 : 1);
+                    seq_send_note(ch, 13, g_mixer->pfl[ch] ? 127 : 0);
           } else if (note == 15 && on) {
                uint8_t cur = g_mixer->xf_assign[ch];
                g_mixer->xf_assign[ch] = (cur == 1) ? 0 : (cur == 0 ? 2 : 1);
                g_mixer->seq++;
                if (g_profile == PROF_PRIME4 && g_enable_led)
-                    seq_send_note(ch, 15, g_mixer->xf_assign[ch] ? 127 : 1);
+                    seq_send_note(ch, 15, g_mixer->xf_assign[ch] ? 127 : 0);
           }
      }
 }
@@ -1441,50 +1845,131 @@ static void update_mixer_cc(int ch, int cc, int val)
      }
 }
 
+static void read_usb_state_flags(int *mounted_cnt, int *ejecting,
+                                 int *removable_cnt, int *internal_cnt);
+
 static void handle_note(int ch, int note, int on)
 {
-     if ((ch == 15 && note == 8) ||
-         (g_profile == PROF_PRIME4 && (ch == g_deck_rch[0] || ch == g_deck_rch[1]) && note == 28))
+     if (ch == 15 && note == 8)
           shift_down = on;
+     if (g_profile == PROF_PRIME4 && (ch == g_deck_rch[0] || ch == g_deck_rch[1]) && note == 28) {
+          int d = (ch == g_deck_rch[1]) ? 1 : 0;
+          shift_deck[d] = on;
+          klog("knobshim2: deck%d SHIFT %s\n", d + 1, on ? "down" : "up");
+     }
 
      update_mixer_note(ch, note, on);
 
+     /* BACK cancels a pending Eject confirmation immediately */
+     if (g_profile == PROF_PRIME4 && ch == 15 && note == 3 && on && g_eject_armed_until_ms > 0) {
+          g_eject_armed_until_ms = 0;
+          prime4_show_banner("EJECT", "CANCELLED", "", "", 1200);
+          klog("knobshim2: eject confirmation cancelled via BACK\n");
+          return;
+     }
+
      /* Prime 4 physical Media Eject button (ch 15 note 20):
-      *   Eject         -> safely unmount all active USB/SATA/SD drives (or remount if ejected)
-      *   Shift + Eject -> Rekordbox Menu (k_menu) */
+      *   1st press (removable drive present) -> arm 4s confirmation + blink LED + OLED warning
+      *   2nd press within 4s                 -> safely eject ONLY removable drives (internal locked!)
+      *   No removable drive, internal only   -> show INT LOCKED, never unmount internal drive
+      *   No drives mounted at all            -> remount previously ejected removable drive(s)
+      *   Shift + Eject                       -> open UTILITY menu (held k_menu) */
      if (g_profile == PROF_PRIME4 && ch == 15 && note == 20) {
-          if (shift_down) {
-               send_rx_key(g_keys.k_menu, on ? OP_PRESS : OP_RELEASE, CH_GLOBAL, 0);
-          } else if (on) {
-               request_usb_eject("toggle");
-               if (g_enable_led)
-                    seq_send_note(15, 20, 64);
+          if (is_any_shift() && on) {
+               g_eject_armed_until_ms = 0;
+               start_utility_menu_hold(1300);
+               return;
+          }
+          if (!on)
+               return;
+          unsigned long long t = now_ms();
+          if (g_eject_armed_until_ms > 0 && t < g_eject_armed_until_ms) {
+               g_eject_armed_until_ms = 0;
+               prime4_show_banner("EJECTING", "USB/SD", "WAIT...", "", 2500);
+               request_usb_eject("eject_removable");
+               klog("knobshim2: eject confirmed -> eject_removable\n");
+               return;
+          }
+          int mcnt = (has_usb_slot_rb(1) ? 1 : 0) + (has_usb_slot_rb(2) ? 1 : 0);
+          int ej = 0, rmcnt = mcnt, intcnt = 0;
+          read_usb_state_flags(&mcnt, &ej, &rmcnt, &intcnt);
+          if (rmcnt > 0) {
+               g_eject_armed_until_ms = t + 4000ULL;
+               prime4_show_banner("EJECT?", "PRESS AGN", "BACK=NO", intcnt > 0 ? "INT SAFE" : "", 4000);
+               klog("knobshim2: eject armed (4s) removable=%d internal=%d\n", rmcnt, intcnt);
+          } else if (intcnt > 0) {
+               prime4_show_banner("INT LOCK", "NO EJECT", "SAFE", "", 3000);
+               klog("knobshim2: eject refused — only internal drive(s) mounted (%d)\n", intcnt);
+          } else {
+               prime4_show_banner("REMOUNT", "USB/SD", "", "", 1500);
+               request_usb_eject("remount");
+               klog("knobshim2: no drives mounted -> remount request\n");
+          }
+          return;
+     }
+
+     /* Prime 4 VIEW button (ch 15 note 7):
+      *   Short press  -> k_browse + auto-send k_source if RX3 opens empty "Please select source"
+      *   Long press   -> open XDJ-RX3 UTILITY/Settings (hold k_menu > 1s)
+      *   Shift + VIEW -> open XDJ-RX3 UTILITY/Settings immediately */
+     if (g_profile == PROF_PRIME4 && ch == 15 && note == 7) {
+          if (on) {
+               if (is_any_shift()) {
+                    g_view_pressed_ms = 0;
+                    g_view_long_fired = 1;
+                    start_utility_menu_hold(1300);
+                    return;
+               }
+               g_view_pressed_ms = now_ms();
+               g_view_long_fired = 0;
+          } else {
+               if (g_view_pressed_ms > 0 && !g_view_long_fired) {
+                    send_rx_key(g_keys.k_browse, OP_PRESS, CH_GLOBAL, 0);
+                    send_rx_key(g_keys.k_browse, OP_RELEASE, CH_GLOBAL, 0);
+                    if (has_usb_slot_rb(1) || has_usb_slot_rb(2))
+                         g_view_auto_src_ms = now_ms() + 180ULL;
+                    klog("knobshim2: VIEW short press -> k_browse (auto_src scheduled)\n");
+               }
+               g_view_pressed_ms = 0;
+               g_view_long_fired = 0;
           }
           return;
      }
 
      if (ch == 15 && (note == 4 || note == 6)) {
           if (source_menu_with_usb1()) {
-               int key = has_usb_slot_rb(1) ? g_keys.k_usb1 : g_keys.k_usb2;
-               send_rx_key(key, on ? OP_PRESS : OP_RELEASE, CH_BROWSE_SIDE, 0);
-               if (verbose)
-                    klog("knobshim2: ch15 note%d %s -> USB select 0x%04x\n",
-                         note, on ? "on" : "off", key);
+               if (note == 4) {
+                    /* FWD opens the Source list so user can pick between multiple drives */
+                    send_rx_key(g_keys.k_source, on ? OP_PRESS : OP_RELEASE, CH_BROWSE_SIDE, 0);
+                    if (verbose)
+                         klog("knobshim2: ch15 note4 %s -> k_source (0x%04x)\n",
+                              on ? "on" : "off", g_keys.k_source);
+               } else {
+                    int key = has_usb_slot_rb(1) ? g_keys.k_usb1 : g_keys.k_usb2;
+                    send_rx_key(key, on ? OP_PRESS : OP_RELEASE, CH_BROWSE_SIDE, 0);
+                    if (verbose)
+                         klog("knobshim2: ch15 note6 %s -> USB select 0x%04x\n",
+                              on ? "on" : "off", key);
+               }
                return;
           }
      }
 
-     /* Prime 4 Deck Select (ch 15 Note 28..31 or deck ch 4/5 Note 31) */
+     /* Prime 4 Deck Select (ch 15 Note 28..31 or deck ch 4/5 Note 31).
+      * Note: XDJ-RX3 rbp is strictly a 2-deck player, so on RX3 this switches only
+      * the active mixer fader/EQ strip (CH1<->CH3 or CH2<->CH4) in audioshim.so. */
      if (g_profile == PROF_PRIME4 &&
          ((ch == 15 && note >= 28 && note <= 31) ||
           ((ch == g_deck_rch[0] || ch == g_deck_rch[1]) && note == 31))) {
           if (on) {
                int is_right = (ch == 15) ? (note == 29 || note == 31) : (ch == g_deck_rch[1]);
-               int want_alt = (ch == 15) ? (note >= 30) : (is_right ? !p4_fx.right_alt_deck : !p4_fx.left_alt_deck);
+               int prev_alt = is_right ? p4_fx.right_alt_deck : p4_fx.left_alt_deck;
+               int want_alt = (ch == 15) ? (note >= 30) : !prev_alt;
+               int changed = (want_alt != prev_alt);
                if (!is_right) {
                     p4_fx.left_alt_deck = want_alt;
                     if (g_mixer) { g_mixer->left_strip = want_alt ? 2 : 0; g_mixer->seq++; }
-                    if (g_keys.k_deckselect) {
+                    if (changed && g_keys.k_deckselect) {
                          send_rx_key(g_keys.k_deckselect, OP_PRESS, 1, 0);
                          send_rx_key(g_keys.k_deckselect, OP_RELEASE, 1, 0);
                     }
@@ -1492,14 +1977,107 @@ static void handle_note(int ch, int note, int on)
                } else {
                     p4_fx.right_alt_deck = want_alt;
                     if (g_mixer) { g_mixer->right_strip = want_alt ? 3 : 1; g_mixer->seq++; }
-                    if (g_keys.k_deckselect) {
+                    if (changed && g_keys.k_deckselect) {
                          send_rx_key(g_keys.k_deckselect, OP_PRESS, 2, 0);
                          send_rx_key(g_keys.k_deckselect, OP_RELEASE, 2, 0);
                     }
                     prime4_mark_oled(6);
                }
                prime4_sync_fx_leds();
-               klog("knobshim2: DeckSelect side=%s alt=%d\n", is_right ? "R" : "L", want_alt);
+               prime4_wheel_apply_state(is_right ? 1 : 0,
+                                        is_right ? (want_alt ? 4 : 2) : (want_alt ? 3 : 1), 0);
+               klog("knobshim2: DeckSelect side=%s deck=%d changed=%d%s\n",
+                    is_right ? "R" : "L",
+                    is_right ? (want_alt ? 4 : 2) : (want_alt ? 3 : 1),
+                    changed,
+                    g_model == MODEL_RX3 ? " [RX3=2-deck strip route]" : " [XZ=4CH]");
+          }
+          return;
+     }
+
+     /* Prime 4 Track Skip (< / >: notes 4/5): normal -> Track Search, Shift -> Fast Search */
+     if (g_profile == PROF_PRIME4 && (ch == g_deck_rch[0] || ch == g_deck_rch[1]) &&
+         (note == 4 || note == 5)) {
+          int d = (ch == g_deck_rch[1]) ? 1 : 0;
+          int sch = 1 + d;
+          int fwd = (note == 5);
+          if (on) {
+               int sh = is_deck_shift(d);
+               int skey = fwd ? g_keys.k_searchfwd : g_keys.k_searchrev;
+               if (sh && !skey) {
+                    static int warned_no_search = 0;
+                    if (!warned_no_search) {
+                         warned_no_search = 1;
+                         klog("knobshim2: model=%s has no k_search%s keycode; falling back to TrackSkip\n",
+                              g_model == MODEL_XZ ? "xz" : "rx3", fwd ? "fwd" : "rev");
+                    }
+               }
+               int key = (sh && skey)
+                         ? skey
+                         : (fwd ? g_keys.k_trfwd : g_keys.k_trrev);
+               if (key) {
+                    g_skip_held_key[d][fwd] = key;
+                    send_rx_key(key, OP_PRESS, sch, 0);
+                    klog("knobshim2: deck%d TrackSkip%s%s -> 0x%04x\n",
+                         d + 1, fwd ? "+" : "-", (sh && skey) ? " [SHIFT=SEARCH]" : "", key);
+               }
+          } else if (g_skip_held_key[d][fwd]) {
+               send_rx_key(g_skip_held_key[d][fwd], OP_RELEASE, sch, 0);
+               g_skip_held_key[d][fwd] = 0;
+          }
+          return;
+     }
+
+     /* Prime 4 Beat Jump (< / >: notes 6/7): logs keycode so polarity/swap can be verified instantly */
+     if (g_profile == PROF_PRIME4 && (ch == g_deck_rch[0] || ch == g_deck_rch[1]) &&
+         (note == 6 || note == 7)) {
+          int d = (ch == g_deck_rch[1]) ? 1 : 0;
+          int sch = 1 + d;
+          int fwd = (note == 7);
+          int key = fwd ? g_keys.k_callfwd : g_keys.k_callrev;
+          if (key) {
+               send_rx_key(key, on ? OP_PRESS : OP_RELEASE, sch, 0);
+               if (on)
+                    klog("knobshim2: deck%d BeatJump%s -> 0x%04x\n",
+                         d + 1, fwd ? "+" : "-", key);
+          }
+          return;
+     }
+
+     /* Prime 4 Pitch Bend -/+ (ch 4/5 notes 29/30):
+      *   Normal       -> smooth pitch nudge via k_jog_rot (no jog_touch)
+      *   Shift + Bend -> Bend- = Tempo Range (k_tempo_range), Bend+ = Master (k_master) */
+     if (g_profile == PROF_PRIME4 && (ch == g_deck_rch[0] || ch == g_deck_rch[1]) &&
+         (note == 29 || note == 30)) {
+          int d = (ch == g_deck_rch[1]) ? 1 : 0;
+          int sch = 1 + d;
+          if (on) {
+               if (is_deck_shift(d)) {
+                    g_bend_dir[d] = 0;
+                    int key = (note == 29) ? g_keys.k_tempo_range : g_keys.k_master;
+                    g_bend_shift_key[d] = (note == 29) ? 1 : 2;
+                    send_rx_key(key, OP_PRESS, sch, 0);
+                    klog("knobshim2: deck%d Shift+Bend%c -> 0x%04x press\n",
+                         d + 1, (note == 29) ? '-' : '+', key);
+               } else {
+                    g_bend_shift_key[d] = 0;
+                    g_bend_dir[d] = (note == 29) ? -1 : 1;
+                    klog("knobshim2: deck%d PitchBend%c start (speed=%.2f)\n",
+                         d + 1, (note == 29) ? '-' : '+',
+                         (double)(g_bend_dir[d] * g_bend_speed));
+               }
+          } else {
+               if (g_bend_shift_key[d] == 1) {
+                    send_rx_key(g_keys.k_tempo_range, OP_RELEASE, sch, 0);
+               } else if (g_bend_shift_key[d] == 2) {
+                    send_rx_key(g_keys.k_master, OP_RELEASE, sch, 0);
+               }
+               g_bend_shift_key[d] = 0;
+               if (g_bend_dir[d] != 0) {
+                    g_bend_dir[d] = 0;
+                    send_rx_key_fl(g_keys.k_jog_rot, OP_ROTATE, sch, 0, 0.0f, (long)jog_state[d].vpos);
+                    klog("knobshim2: deck%d PitchBend stop\n", d + 1);
+               }
           }
           return;
      }
@@ -1508,9 +2086,9 @@ static void handle_note(int ch, int note, int on)
      if (g_profile == PROF_PRIME4 && ch == 15 && note >= 12 && note <= 15) {
           if (on) {
                prime4_select_cfx(note - 12, 1);
-               if (verbose)
-                    klog("knobshim2: Prime4 global SweepFX note%d -> idx=%d on=%d\n",
-                         note, p4_fx.cfx_idx, p4_fx.cfx_on);
+               klog("knobshim2: Prime4 global SweepFX note%d -> idx=%d (%s) on=%d key=0x%04x\n",
+                    note, p4_fx.cfx_idx, k_cfx_names[p4_fx.cfx_idx],
+                    p4_fx.cfx_on, g_cfx_keys[p4_fx.cfx_idx]);
           }
           return;
      }
@@ -1568,7 +2146,7 @@ static void handle_note(int ch, int note, int on)
           }
           if (note == 9 || note == 10) {
                int dir = (note == 10) ? 1 : -1;
-               if (!shift_down)
+               if (!is_any_shift())
                     send_rx_key((dir > 0) ? g_keys.k_beatnext : g_keys.k_beatprev,
                                 on ? OP_PRESS : OP_RELEASE, CH_GLOBAL, 0);
                if (on) {
@@ -1599,12 +2177,25 @@ static void handle_note(int ch, int note, int on)
                     if (g_profile == PROF_PRIME4) {
                          if (ch == 15 && (note == 1 || note == 2)) {
                               prime4_reset_deck_pads(note - 1);
+                              keylock_state[note - 1] = 0;
                          } else if (ch == g_deck_rch[0] || ch == g_deck_rch[1]) {
                               int d = (ch == g_deck_rch[1]) ? 1 : 0;
                               if (note >= 11 && note <= 14)
-                                   prime4_handle_pad_mode_press(d, note - 11, shift_down);
+                                   prime4_handle_pad_mode_press(d, note - 11, is_deck_shift(d));
                               else if (note >= 15 && note <= 22)
-                                   prime4_handle_pad_event(d, note - 15, 1, shift_down);
+                                   prime4_handle_pad_event(d, note - 15, 1, is_deck_shift(d));
+                              else if (note == 34) {
+                                   keylock_state[d] = !keylock_state[d];
+                                   if (g_enable_led)
+                                        seq_send_note(ch, 34, keylock_state[d] ? 127 : 0);
+                                   klog("knobshim2: deck%d KeyLock -> %d (key=0x%04x)\n",
+                                        d + 1, keylock_state[d], key);
+                              } else if (note == 1 && g_enable_led) {
+                                   seq_send_note(ch, 1, 127);
+                              } else if (note == 39) {
+                                   klog("knobshim2: deck%d LoopPush -> RELOOP/EXIT (0x%04x)\n",
+                                        d + 1, key);
+                              }
                          }
                          if (g_enable_led &&
                              (key == g_keys.k_play || key == g_keys.k_cue ||
@@ -1613,33 +2204,66 @@ static void handle_note(int ch, int note, int on)
                          }
                     }
                     if (verbose || key == g_keys.k_filter || key == g_keys.k_sweep ||
-                        key == g_keys.k_bfx || key == g_keys.k_beatprev || key == g_keys.k_beatnext)
+                        key == g_keys.k_bfx || key == g_keys.k_beatprev || key == g_keys.k_beatnext ||
+                        key == g_keys.k_rev || key == g_keys.k_reloop || key == g_keys.k_mt)
                          klog("knobshim2: ch%d note%d -> 0x%04x press (sch%d)\n",
                               ch, note, key, note_map[i].sch);
                } else if (!on && *p) {
                     *p = 0;
                     send_rx_key(key, OP_RELEASE, note_map[i].sch, 0);
                     if (g_profile == PROF_PRIME4 &&
-                        (ch == g_deck_rch[0] || ch == g_deck_rch[1]) &&
-                        note >= 15 && note <= 22) {
+                        (ch == g_deck_rch[0] || ch == g_deck_rch[1])) {
                          int d = (ch == g_deck_rch[1]) ? 1 : 0;
-                         prime4_handle_pad_event(d, note - 15, 0, shift_down);
+                         if (note >= 15 && note <= 22)
+                              prime4_handle_pad_event(d, note - 15, 0, is_deck_shift(d));
+                         else if (note == 1 && g_enable_led)
+                              seq_send_note(ch, 1, 0);
                     }
                     if (verbose || key == g_keys.k_filter || key == g_keys.k_sweep ||
-                        key == g_keys.k_bfx || key == g_keys.k_beatprev || key == g_keys.k_beatnext)
+                        key == g_keys.k_bfx || key == g_keys.k_beatprev || key == g_keys.k_beatnext ||
+                        key == g_keys.k_rev || key == g_keys.k_reloop || key == g_keys.k_mt)
                          klog("knobshim2: ch%d note%d -> 0x%04x release (sch%d)\n",
                               ch, note, key, note_map[i].sch);
                }
                return;
           }
      }
-     if (verbose)
+     if (verbose || (g_profile == PROF_PRIME4 && on &&
+         (ch == g_deck_rch[0] || ch == g_deck_rch[1]) && note >= 4 && note <= 7))
           klog("knobshim2: unmapped ch%d note%d %s\n", ch, note, on ? "on" : "off");
 }
 
 static void handle_cc_abs(int ch, int cc, int val)
 {
      update_mixer_cc(ch, cc, val);
+
+     /* Prime 4 Auto Loop relative encoder (ch 4/5 CC 32): Loop 1/2X / 2X */
+     if (g_profile == PROF_PRIME4 && (ch == g_deck_rch[0] || ch == g_deck_rch[1]) && cc == 32) {
+          int d = (ch == g_deck_rch[1]) ? 1 : 0;
+          int sch = 1 + d;
+          int delta = (val >= 64) ? (val - 128) : val;
+          if (delta != 0) {
+               int key = (delta > 0) ? g_keys.k_loopdouble : g_keys.k_loophalf;
+               int steps = (delta < 0) ? -delta : delta;
+               if (steps > 4) steps = 4;
+               if (key) {
+                    for (int s = 0; s < steps; s++) {
+                         send_rx_key(key, OP_PRESS, sch, 0);
+                         send_rx_key(key, OP_RELEASE, sch, 0);
+                    }
+                    klog("knobshim2: deck%d LoopEncoder %s x%d -> 0x%04x\n",
+                         d + 1, (delta > 0) ? "2X" : "1/2X", steps, key);
+               } else {
+                    static int warned_no_loop = 0;
+                    if (!warned_no_loop) {
+                         warned_no_loop = 1;
+                         klog("knobshim2: model=%s has no k_loop%s keycode yet\n",
+                              g_model == MODEL_XZ ? "xz" : "rx3", (delta > 0) ? "double" : "half");
+                    }
+               }
+          }
+          return;
+     }
 
      /* Prime 4 FX1 (ch 6) & FX2 (ch 7) relative encoders: CC1 Select, CC2 Time, CC3 Route */
      if (g_profile == PROF_PRIME4 && (ch == 6 || ch == 7) && (cc >= 1 && cc <= 3)) {
@@ -1649,7 +2273,7 @@ static void handle_cc_abs(int ch, int cc, int val)
           int step = (delta > 0) ? 1 : -1;
           if (cc == 1) {
                if (ch == 6) {
-                    if (!shift_down)
+                    if (!is_any_shift())
                          rot_clamped(g_keys.k_bfxtype, CH_GLOBAL, step);
                     p4_fx.bfx_idx = (p4_fx.bfx_idx + step + 14) % 14;
                     prime4_mark_oled(0);
@@ -1755,19 +2379,27 @@ static void handle_jog(int ch, int cc, int val)
      if (dt < 0.0005f) dt = 0.0005f;
      if (jog_rev)
           d = -d;
-     int dp = d * jog_scale;
-     if (dp > 4096) dp = 4096;
-     if (dp < -4096) dp = -4096;
+     int sh = is_deck_shift(idx);
+     int mult = sh ? g_jog_shift_mult : 1;
+     int dp = d * jog_scale * mult;
+     if (dp > 16384) dp = 16384;
+     if (dp < -16384) dp = -16384;
      s->vpos = (unsigned int)(s->vpos + (unsigned int)dp) & 0xFFFFu;
      float speed = (float)dp / (float)(jog_ppr * jog_scale) / dt;
-     if (speed > 8.0f) speed = 8.0f;
-     if (speed < -8.0f) speed = -8.0f;
+     float max_spd = sh ? 32.0f : 8.0f;
+     if (speed > max_spd) speed = max_spd;
+     if (speed < -max_spd) speed = -max_spd;
      s->moving = 1;
      s->speed = speed;
      send_rx_key_fl(g_keys.k_jog_rot, OP_ROTATE, s->sch, 0, speed, (long)s->vpos);
-     if (jog_verbose)
-          klog("knobshim2: jog ch%d delta=%d speed=%.2f pos=%u (sch%d)\n",
-               ch, d, (double)speed, s->vpos, s->sch);
+     if (g_profile == PROF_PRIME4 && g_enable_wheel && jog_ppr > 0) {
+          float angle = (float)(s->vpos % (unsigned int)(jog_ppr * jog_scale)) /
+                        (float)(jog_ppr * jog_scale);
+          wheel_send_pitch(idx, angle);
+     }
+     if (jog_verbose || sh)
+          klog("knobshim2: jog ch%d delta=%d%s speed=%.2f pos=%u (sch%d)\n",
+               ch, d, sh ? " [SHIFT FAST]" : "", (double)speed, s->vpos, s->sch);
 }
 
 static void *jog_idle_thread(void *arg)
@@ -1778,6 +2410,15 @@ static void *jog_idle_thread(void *arg)
           unsigned long long t = now_ms();
           for (int i = 0; i < 2; i++) {
                struct jog_ctrl *s = &jog_state[i];
+               if (g_bend_dir[i] != 0) {
+                    int dp = (int)((float)g_bend_dir[i] * g_bend_speed * (float)jog_ppr * 0.03f);
+                    if (dp == 0) dp = g_bend_dir[i];
+                    s->vpos = (unsigned int)(s->vpos + (unsigned int)dp) & 0xFFFFu;
+                    float spd = (float)g_bend_dir[i] * g_bend_speed;
+                    send_rx_key_fl(g_keys.k_jog_rot, OP_ROTATE, s->sch, 0, spd, (long)s->vpos);
+                    s->last_ms = t;
+                    continue;
+               }
                if (!s->ready || !s->moving)
                     continue;
                if ((unsigned long long)(long long)(t - s->last_ms) <
@@ -1959,7 +2600,8 @@ static void build_maps(void)
      add_note(15, 4,  g_keys.k_source, CH_BROWSE_SIDE);
      add_note(15, 5,  g_keys.k_link, CH_BROWSE_SIDE);
      add_note(15, 6,  g_keys.k_selector, CH_BROWSE_SIDE);
-     add_note(15, 7,  g_keys.k_browse, CH_GLOBAL);
+     if (g_profile != PROF_PRIME4)
+          add_note(15, 7, g_keys.k_browse, CH_GLOBAL);
      add_note(15, 8,  g_keys.k_taglist, CH_GLOBAL);
      add_note(15, 19, g_keys.k_info, CH_GLOBAL);
      if (g_profile != PROF_PRIME4)
@@ -1993,9 +2635,10 @@ static void build_maps(void)
                add_note(rch, 36, g_keys.k_slip, sch);        /* Slip mode */
                add_note(rch, 37, g_keys.k_loopin, sch);      /* Loop In */
                add_note(rch, 38, g_keys.k_loopout, sch);     /* Loop Out */
-               add_note(rch, 30, g_keys.k_master, sch);      /* Pitch Bend + / Master */
+               /* Note 29/30 (Pitch Bend -/+) handled in handle_note() with Shift secondary */
           } else {
                add_note(rch, (d == 0) ? 1 : 2, g_keys.k_load, sch);
+               add_note(rch, 29, g_keys.k_tempo_range, sch);
                add_note(rch, 30, g_keys.k_mt, sch);
           }
           add_note(rch, 8,  g_keys.k_sync, sch);
@@ -2006,11 +2649,12 @@ static void build_maps(void)
           add_note(rch, 13, g_keys.k_sliploop, sch);
           for (int p = 0; p < 8; p++)
                add_note(rch, 15 + p, g_keys.k_pad1 + p, sch);
-          add_note(rch, 29, g_keys.k_tempo_range, sch);
           add_note(rch, 33, g_keys.k_jog_touch, sch);
           add_note(rch, 35, g_keys.k_vinyl, sch);
-          add_note(rch, 39, g_keys.k_aloop, sch);
-          add_abs(rch, 32, g_keys.k_aloop, sch);
+          /* Auto Loop encoder push (note 39) -> RELOOP/EXIT (0x410e on RX3), NOT k_aloop pad mode! */
+          add_note(rch, 39, g_keys.k_reloop, sch);
+          if (g_profile != PROF_PRIME4)
+               add_abs(rch, 32, g_keys.k_aloop, sch);
      }
 
      /* ---- mixer channels (Prime GO: 0/1, Prime 4: all 4 strips ch 0..3) ---- */
@@ -2070,9 +2714,22 @@ static void *midi_thread(void *arg)
      if (s) jog_ppr = db_atoi(s);
      if (jog_ppr < 1) jog_ppr = 1;
      jog_rev = getenv("JOG_REV") != NULL;
+     jog_idle_ms = 120;
      s = getenv("JOG_IDLE_MS");
      if (s) jog_idle_ms = db_atoi(s);
      if (jog_idle_ms < 10) jog_idle_ms = 10;
+     s = getenv("JOG_SHIFT_MULT");
+     if (s) {
+          g_jog_shift_mult = db_atoi(s);
+          if (g_jog_shift_mult < 2) g_jog_shift_mult = 2;
+          if (g_jog_shift_mult > 64) g_jog_shift_mult = 64;
+     }
+     s = getenv("PITCH_BEND_SPEED");
+     if (s) {
+          int pct = db_atoi(s);
+          if (pct >= 2 && pct <= 200)
+               g_bend_speed = (float)pct / 100.0f;
+     }
      jog_verbose = getenv("JOG_VERBOSE") != NULL;
      tempo_verbose = getenv("TEMPO_VERBOSE") != NULL;
      tempo_rev = getenv("TEMPO_REV") != NULL;
@@ -2099,13 +2756,13 @@ static void *midi_thread(void *arg)
           klog("knobshim2: routed RX3 Mixer Ch1 -> Deck1, Ch2 -> Deck2\n");
      }
 
-     send_rx_key(g_keys.k_filter, OP_PRESS, 1, 0);
-     send_rx_key(g_keys.k_filter, OP_RELEASE, 1, 0);
-     send_rx_key(g_keys.k_filter, OP_PRESS, 2, 0);
-     send_rx_key(g_keys.k_filter, OP_RELEASE, 2, 0);
-     send_rx_key_f(g_keys.k_color, OP_VALUE, 1, 512, 0.5f);
-     send_rx_key_f(g_keys.k_color, OP_VALUE, 2, 512, 0.5f);
-     klog("knobshim2: Sound Color FX initialized to Filter on Ch1 & Ch2\n");
+     int init_ch = (g_model == MODEL_XZ) ? 4 : 2;
+     for (int sch = 1; sch <= init_ch; sch++) {
+          send_rx_key(g_keys.k_filter, OP_PRESS, sch, 0);
+          send_rx_key(g_keys.k_filter, OP_RELEASE, sch, 0);
+          send_rx_key_f(g_keys.k_color, OP_VALUE, sch, 512, 0.5f);
+     }
+     klog("knobshim2: Sound Color FX initialized to Filter on Ch1..Ch%d\n", init_ch);
 
      send_rx_key(g_keys.k_bfxch, OP_VALUE, CH_GLOBAL, g_keys.bfx_ch_master);
      klog("knobshim2: Beat FX Channel set to MASTER (%d)\n", g_keys.bfx_ch_master);
@@ -2125,7 +2782,7 @@ static void *midi_thread(void *arg)
           struct pollfd pfd;
           pfd.fd = seq_fd;
           pfd.events = POLLIN;
-          int pr = poll(&pfd, 1, (g_profile == PROF_PRIME4 && g_enable_oled) ? 40 : 1000);
+          int pr = poll(&pfd, 1, (g_profile == PROF_PRIME4 && g_enable_oled) ? 40 : 120);
           if (pr > 0) {
                int batch = 0;
                while (batch < 32) {
@@ -2138,8 +2795,44 @@ static void *midi_thread(void *arg)
                     }
                }
           }
-          if (g_profile == PROF_PRIME4 && g_enable_oled)
-               prime4_oled_flush(0);
+          unsigned long long t = now_ms();
+          poll_hud_menu_req();
+          if (g_menu_hold_until_ms > 0 && t >= g_menu_hold_until_ms) {
+               send_rx_key(g_keys.k_menu, OP_RELEASE, CH_GLOBAL, 0);
+               g_menu_hold_until_ms = 0;
+               klog("knobshim2: UTILITY menu hold released\n");
+          }
+          if (g_profile == PROF_PRIME4) {
+               if (g_view_pressed_ms > 0 && !g_view_long_fired &&
+                   t >= g_view_pressed_ms + 650ULL) {
+                    g_view_long_fired = 1;
+                    start_utility_menu_hold(1300);
+               }
+               if (g_eject_armed_until_ms > 0 && t >= g_eject_armed_until_ms) {
+                    g_eject_armed_until_ms = 0;
+                    klog("knobshim2: eject confirmation timed out\n");
+               }
+               if (g_enable_wheel && g_wheel_resend_step > 0 && t >= g_wheel_next_resend_ms) {
+                    /* Re-apply wheel state a few times after boot in case MCU finishes decoding late */
+                    prime4_wheel_apply_state(0, p4_fx.left_alt_deck ? 3 : 1, 1);
+                    prime4_wheel_apply_state(1, p4_fx.right_alt_deck ? 4 : 2, 1);
+                    wheel_dests[0].last_pb = -99999;
+                    wheel_dests[1].last_pb = -99999;
+                    wheel_send_pitch(0, jog_ppr > 0 ? (float)(jog_state[0].vpos % (unsigned int)(jog_ppr * jog_scale)) / (float)(jog_ppr * jog_scale) : 0.0f);
+                    wheel_send_pitch(1, jog_ppr > 0 ? (float)(jog_state[1].vpos % (unsigned int)(jog_ppr * jog_scale)) / (float)(jog_ppr * jog_scale) : 0.0f);
+                    if (g_wheel_resend_step == 1) {
+                         g_wheel_resend_step = 2;
+                         g_wheel_next_resend_ms = t + 3500ULL;
+                    } else if (g_wheel_resend_step == 2) {
+                         g_wheel_resend_step = 3;
+                         g_wheel_next_resend_ms = t + 12000ULL;
+                    } else {
+                         g_wheel_resend_step = 0;
+                    }
+               }
+               if (g_enable_oled)
+                    prime4_oled_flush(0);
+          }
      }
      return NULL;
 }
@@ -2153,12 +2846,13 @@ void _ZN3uif13IPowerManager15removePermitterEPNS_21IAutoStandbyPermitterE(void *
 void _ZN3uif13IPowerManager12reqStandbyOnEv(void *this) { (void)this; }
 void _ZN3uif13IPowerManager16prepareToStandyEv(void *this) { (void)this; }
 
-static void read_usb_state_flags(int *mounted_cnt, int *ejecting)
+static void read_usb_state_flags(int *mounted_cnt, int *ejecting,
+                                 int *removable_cnt, int *internal_cnt)
 {
      int fd = real_open("/tmp/dualboot_usb_state", O_RDONLY);
      if (fd < 0)
           return;
-     char buf[256];
+     char buf[512];
      ssize_t n = real_read(fd, buf, sizeof(buf) - 1);
      real_close(fd);
      if (n <= 0)
@@ -2170,6 +2864,18 @@ static void read_usb_state_flags(int *mounted_cnt, int *ejecting)
      char *pe = strstr(buf, "ejecting=");
      if (pe && ejecting)
           *ejecting = db_atoi(pe + 9);
+     int s1i = 0, s2i = 0;
+     char *p1 = strstr(buf, "slot1_internal=");
+     if (p1) s1i = db_atoi(p1 + 15);
+     char *p2 = strstr(buf, "slot2_internal=");
+     if (p2) s2i = db_atoi(p2 + 15);
+     if (internal_cnt)
+          *internal_cnt = (s1i ? 1 : 0) + (s2i ? 1 : 0);
+     char *pr = strstr(buf, "removable_mounted=");
+     if (pr && removable_cnt)
+          *removable_cnt = db_atoi(pr + 18);
+     else if (removable_cnt && mounted_cnt)
+          *removable_cnt = *mounted_cnt;
 }
 
 static void *usb_auto_thread(void *arg)
@@ -2188,31 +2894,73 @@ static void *usb_auto_thread(void *arg)
           int m1 = has_usb_slot_rb(1);
           int m2 = has_usb_slot_rb(2);
 
-          if (g_profile == PROF_PRIME4 && g_enable_led && (tick % 2) == 0) {
+          if (g_profile == PROF_PRIME4 && g_enable_led) {
                int state_cnt = (m1 ? 1 : 0) + (m2 ? 1 : 0);
-               int ejecting = 0;
-               read_usb_state_flags(&state_cnt, &ejecting);
-               int led_val = ejecting ? (((tick / 2) & 1) ? 127 : 1)
-                                      : (state_cnt > 0 ? 127 : 1);
+               int ejecting = 0, rmcnt = state_cnt, intcnt = 0;
+               read_usb_state_flags(&state_cnt, &ejecting, &rmcnt, &intcnt);
+               int led_val;
+               if (g_eject_armed_until_ms > 0)
+                    led_val = (tick & 1) ? 127 : 0; /* fast blink while awaiting confirmation */
+               else if (ejecting)
+                    led_val = ((tick / 2) & 1) ? 127 : 0;
+               else
+                    led_val = (rmcnt > 0) ? 127 : 0; /* OFF if only locked internal or empty */
                if (led_val != last_led) {
                     seq_send_note(15, 20, led_val);
                     last_led = led_val;
                }
           }
 
+          /* Auto-open Source list if VIEW landed on empty "Please select source" screen */
+          if (g_view_auto_src_ms > 0 && now_ms() >= g_view_auto_src_ms) {
+               g_view_auto_src_ms = 0;
+               uintptr_t mode_addr = (g_model == MODEL_XZ) ? 0x0224e5f4UL : 0x326f8b8UL;
+               uintptr_t dev_addr  = (g_model == MODEL_XZ) ? 0x0224e5f8UL : 0x326f8bcUL;
+               if (addr_mapped(mode_addr) && addr_mapped(dev_addr)) {
+                    volatile uint32_t *p_mode = (volatile uint32_t *)mode_addr;
+                    volatile uint32_t *p_dev  = (volatile uint32_t *)dev_addr;
+                    if (*p_mode == 12 && *p_dev == 0 && (m1 || m2)) {
+                         send_rx_key(g_keys.k_source, OP_PRESS, CH_BROWSE_SIDE, 0);
+                         send_rx_key(g_keys.k_source, OP_RELEASE, CH_BROWSE_SIDE, 0);
+                         klog("knobshim2: VIEW landed on empty Source -> auto-sent k_source (0x%04x)\n",
+                              g_keys.k_source);
+                    }
+               }
+          }
+
           if (g_model == MODEL_XZ) {
-               volatile uint32_t *p_mode = (volatile uint32_t *)0x0224e5f4;
-               volatile uint32_t *p_dev  = (volatile uint32_t *)0x0224e5f8;
-               if (m1 && (!last_m1 || (*p_mode == 12 && *p_dev == 0))) {
+               static int warned_xz_addrs = 0;
+               static unsigned long long last_xz_auto_ms = 0;
+               uintptr_t mode_addr = 0x0224e5f4UL;
+               uintptr_t dev_addr  = 0x0224e5f8UL;
+               int p_ok = addr_mapped(mode_addr) && addr_mapped(dev_addr);
+               if (!p_ok && !warned_xz_addrs) {
+                    warned_xz_addrs = 1;
+                    klog("knobshim2: WARN XZ browse/dev addresses 0x0224e5f4/0x0224e5f8 not mapped; disabling mode polling\n");
+               }
+               int empty_src = p_ok && (*(volatile uint32_t *)mode_addr == 12) &&
+                               (*(volatile uint32_t *)dev_addr == 0);
+               unsigned long long now = now_ms();
+               int cooldown_ok = (now - last_xz_auto_ms >= 2000ULL);
+               if (m1 && (!last_m1 || (empty_src && cooldown_ok))) {
                     send_rx_key(g_keys.k_usb1, OP_PRESS, CH_BROWSE_SIDE, 0);
                     send_rx_key(g_keys.k_usb1, OP_RELEASE, CH_BROWSE_SIDE, 0);
+                    last_xz_auto_ms = now;
                     klog("knobshim2: XZ USB1 detected -> sent K_USB1\n");
-               }
-               if (m2 && !last_m2) {
+               } else if (m2 && (!last_m2 || (!m1 && empty_src && cooldown_ok))) {
                     send_rx_key(g_keys.k_usb2, OP_PRESS, CH_BROWSE_SIDE, 0);
                     send_rx_key(g_keys.k_usb2, OP_RELEASE, CH_BROWSE_SIDE, 0);
+                    last_xz_auto_ms = now;
                     klog("knobshim2: XZ USB2 detected -> sent K_USB2\n");
                }
+               last_m1 = m1;
+               last_m2 = m2;
+               continue;
+          }
+
+          if (!addr_mapped(0x03256888UL) || !addr_mapped(0x03256944UL) ||
+              !addr_mapped(0x326f8b4UL)  || !addr_mapped(0x326e128UL) ||
+              !addr_mapped(0x05a191fcUL)) {
                last_m1 = m1;
                last_m2 = m2;
                continue;
@@ -2279,6 +3027,10 @@ static void *usb_auto_thread(void *arg)
 __attribute__((constructor))
 static void knobshim2_init(void)
 {
+     if (!is_rbp_process())
+          return;
+     detect_target_model();
+     detect_device_profile();
      pthread_t tid;
      if (pthread_create(&tid, NULL, midi_thread, NULL) == 0)
           pthread_detach(tid);

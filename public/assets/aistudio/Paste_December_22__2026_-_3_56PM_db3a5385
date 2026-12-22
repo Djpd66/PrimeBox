@@ -1,0 +1,1274 @@
+root@prime4:~# find /usr /opt /etc /root -maxdepth 5 \( -iname '*JC11*' -o -
+iname '*wheel*disp*' -o -iname '*jog*disp*' \) 2>/dev/null | head -n 30
+/usr/lib/az0x-hostname.d/jc11.conf
+/usr/Engine/AssignmentFiles/PresetAssignmentFiles/JC11S
+/usr/Engine/AssignmentFiles/PresetAssignmentFiles/JC11S/JC11S_Mixer_Assignments.qml
+/usr/Engine/AssignmentFiles/PresetAssignmentFiles/JC11S/JC11S_Mixer_Device.qml
+/usr/Engine/AssignmentFiles/PresetAssignmentFiles/JC11S/JC11S_Display_Device.qml
+/usr/Engine/AssignmentFiles/PresetAssignmentFiles/JC11S/JC11S_Controller_Device.qml
+/usr/Engine/AssignmentFiles/PresetAssignmentFiles/JC11S/JC11S_Display_Assignments.qml
+/usr/Engine/AssignmentFiles/PresetAssignmentFiles/JC11S/JC11S_Controller_Assignments.qml
+/usr/Engine/AssignmentFiles/PresetAssignmentFiles/JC11
+/usr/Engine/AssignmentFiles/PresetAssignmentFiles/JC11/JC11_Mixer_Assignments.qml
+/usr/Engine/AssignmentFiles/PresetAssignmentFiles/JC11/JC11_Controller_Assignments.qml
+root@prime4:~# D=/usr/Engine/AssignmentFiles/PresetAssignmentFiles/JC11
+root@prime4:~# for f in JC11_Display_Device.qml JC11_Display_Assignments.qml
+ JC11_Mixer_Device.qml JC11_Controller_Device.qml; do
+>   echo "===== $f ====="
+>   cat "$D/$f"
+> done
+===== JC11_Display_Device.qml =====
+import airAssignments 1.0
+import InputAssignment 0.1
+import OutputAssignment 0.1
+import Device 0.1
+import QtQuick 2.0
+import WheelArtwork 1.0
+
+Device {
+    id: device
+
+    property color deckColor: "#01e771"
+
+    controls: []
+    useGlobalShift: false
+    numberOfLayers: 0
+
+    readonly property QObjProperty pRunningDark: Planck.getProperty("/Client/PowerHandler/RunningDark")
+    readonly property bool isRunningDark: pRunningDark && pRunningDark.translator && pRunningDark.translator.state
+    onIsRunningDarkChanged: {
+        if (isRunningDark) {
+            Midi.sendSysEx("F0 00 02 0B %1 08 7C 00 01 00 F7".arg(device.d2h(midiDeviceId)))
+        } else {
+            Midi.sendSysEx("F0 00 02 0B %1 08 7C 00 01 7F F7".arg(device.d2h(midiDeviceId)))
+        }
+    }
+
+    property string side: midiDeviceId === 0x10 ? "Left" : "Right"
+    property int midiDeviceId: deviceIdFromInquiry()
+
+    function deviceIdFromInquiry() {
+        var l = deviceInquiryResponse.split(" ")
+        if (l.length >= 15) {
+            return parseInt(l[15], 16)
+        }
+    }
+
+    readonly property QtObject artwork: QtObject {
+        property bool enabled: false
+        property int index: 0
+        property real alpha: 0.85
+
+        onAlphaChanged: Qt.callLater(device.sendArtworkAlpha)
+        onEnabledChanged: device.updateDisplayElements()
+        onIndexChanged: {
+            if (index == 0) {
+                device.updateDisplayDelayTimer.start()
+            } else {
+                device.updateDisplayElements()
+            }
+        }
+
+        Component.onCompleted: device.setElementARGB(0, Qt.rgba(1.0, 1.0, 1.0, alpha))
+    }
+
+    readonly property QtObject logo: QtObject {
+        property bool enabled: false
+        onEnabledChanged: {
+            if (enabled) {
+                device.updateDisplayDelayTimer.start()
+            } else {
+                device.updateDisplayElements()
+            }
+        }
+
+        property color color: "#ffffff"
+        onColorChanged: device.setElementARGB(1, color)
+
+        Component.onCompleted: device.setElementARGB(1, color)
+    }
+
+    readonly property QtObject platterPosition: QtObject {
+        property bool enabled: false
+
+        onEnabledChanged: {
+            if (!enabled) {
+                device.updateDisplayDelayTimer.start()
+            } else {
+                device.updateDisplayElements()
+            }
+        }
+
+        property color ringColor: "#ffffff"
+        onRingColorChanged: device.setElementARGB(2, ringColor)
+
+        property color indicatorColor: "#FFFFFF"
+        onIndicatorColorChanged: device.setElementARGB(3, indicatorColor)
+
+        Component.onCompleted: {
+            device.setElementARGB(2, ringColor)
+            device.setElementARGB(3, indicatorColor)
+        }
+    }
+
+    readonly property QtObject slipPosition: QtObject {
+        property bool enabled: true
+        property bool active: false
+        property real alphaValue: 0.6
+
+        property color indicatorColor: device.deckColor
+        onIndicatorColorChanged: {
+            device.setElementARGB(5, indicatorColor)
+        }
+
+        onAlphaValueChanged: Qt.callLater(device.sendSlipRingAlpha)
+
+        onActiveChanged: {
+            device.updateDisplayElements()
+        }
+
+        onEnabledChanged: {
+            if (!enabled) {
+                device.updateDisplayDelayTimer.start()
+            } else {
+                device.updateDisplayElements()
+            }
+        }
+
+        Component.onCompleted: {
+            device.setElementARGB(4, Qt.rgba(0.0, 0.0, 0.0, 0.6))
+            device.setElementARGB(5, device.deckColor)
+        }
+    }
+
+    readonly property QtObject loopAndLayerText: QtObject {
+        property bool enabled: false
+        onEnabledChanged: {
+            if (enabled) {
+                device.slipPosition.alphaValue = 0.25
+            } else {
+                device.slipPosition.alphaValue = 0.6
+            }
+
+            device.updateDisplayElements()
+        }
+
+        property string text: ""
+        onTextChanged: device.updateDisplayElements()
+
+        property color color: "#ffffff"
+        onColorChanged: device.setElementARGB(8, color)
+
+        Component.onCompleted: device.setElementARGB(8, color)
+    }
+
+    readonly property QtObject jumpIcon: QtObject {
+        property bool enabled: false
+        onEnabledChanged: {
+            device.updateDisplayElements()
+        }
+
+        property color color: "#ffffff"
+        onColorChanged: device.setElementARGB(10, color)
+
+        Component.onCompleted: device.setElementARGB(10, color)
+    }
+
+    readonly property QtObject loopIcon: QtObject {
+        property bool enabled: false
+        onEnabledChanged: {
+            device.updateDisplayElements()
+        }
+
+        property color color: "#ffffff"
+        onColorChanged: device.setElementARGB(11, color)
+
+        Component.onCompleted: device.setElementARGB(11, color)
+    }
+
+    function d2h(d) {
+        return (+d).toString(16).toUpperCase()
+    }
+
+    function colorComponentToHex(component) {
+        var result = ""
+
+        var ci = Math.floor(component * 255)
+        result = device.d2h((ci & 0xf0) >> 4)
+        result += " "
+        result += device.d2h(ci & 0x0f)
+
+        return result
+    }
+
+    function colorToHex(color) {
+        return (
+            colorComponentToHex(color.a) +
+            " " +
+            colorComponentToHex(color.r) +
+            " " +
+            colorComponentToHex(color.g) +
+            " " +
+            colorComponentToHex(color.b)
+        )
+    }
+
+    function setElementARGB(elementId, color) {
+        // Available elementIds
+        // 0 - Album Artwork (ignored)
+        // 1 - Engine Logo
+        // 2 - Platter Position Ring
+        // 3 - Platter Position Indicator
+        // 4 - Slip Position Ring
+        // 5 - Slip Position Indicator
+        // 6 - Track Progress Ring
+        // 7 - Track Progress Indicator
+        // 8 - Loop and Layer Text
+        // 9 - Burst
+        // 10 - Jump Icon
+        // 11 - Loop Icon
+
+        Midi.sendSysEx(
+            "F0 00 02 0B %1 08 0B 00 09 %2 %3 F7"
+                .arg(device.d2h(midiDeviceId))
+                .arg(device.d2h(elementId))
+                .arg(colorToHex(color))
+        )
+    }
+
+    function loopTextToIndex(text) {
+        switch (text) {
+            case "1/64":
+                return 0x0
+            case "1/32":
+                return 0x1
+            case "1/16":
+                return 0x2
+            case "1/8":
+                return 0x3
+            case "1/4":
+                return 0x4
+            case "1/2":
+                return 0x5
+            case "1":
+                return 0x6
+            case "2":
+                return 0x7
+            case "3":
+                return 0x10
+            case "4":
+                return 0x8
+            case "6":
+                return 0x11
+            case "8":
+                return 0x9
+            case "9":
+                return 0x12
+            case "16":
+                return 0xa
+            case "32":
+                return 0xb
+            case "64":
+                return 0xc
+            case "A":
+                return 0xe
+            case "B":
+                return 0xf
+        }
+        return 0xd
+    }
+
+    property Timer updateDisplayDelayTimer: Timer {
+        interval: 1000
+        repeat: false
+        onTriggered: {
+            if (!device.imageSendingEnabled) {
+                start()
+                return
+            }
+
+            device.updateDisplayElements()
+        }
+    }
+
+    function updateDisplayElements() {
+        Qt.callLater(device.sendDisplayElements)
+    }
+
+    function sendArtworkAlpha() {
+        device.setElementARGB(0, Qt.rgba(1.0, 1.0, 1.0, artwork.alpha))
+    }
+
+    function sendSlipRingAlpha() {
+        device.setElementARGB(4, Qt.rgba(0.0, 0.0, 0.0, slipPosition.alphaValue))
+    }
+
+    function sendDisplayElements() {
+        if (!imageSendingEnabled) {
+            return
+        }
+
+        var enabledSections = [0, 0, 0, 0]
+
+        // Element Enable/Disable 1
+        //              Bit[0] - Album Artwork
+        //              Bit[1] - Engine Logo
+        //              Bit[2] - Platter Position Ring
+        //              Bit[4] - Slip Position Ring
+        //              Bit[5] - Slip Position Indicator
+        enabledSections[0] |= artwork.enabled << 0
+        enabledSections[0] |= logo.enabled << 1
+        enabledSections[0] |= platterPosition.enabled << 2
+        enabledSections[0] |= slipPosition.active << 4
+        enabledSections[0] |= slipPosition.active << 5
+
+        // Element Enable/Disable 2
+        //              Bit[0] - Track Progress Indicator
+        //              Bit[1] - Loop and Layer Text
+        //              Bit[2] - Burst Image
+        //              Bit[3] - Jump Icon
+        //              Bit[4] - Loop Icon
+        enabledSections[1] |= loopAndLayerText.enabled << 1
+        enabledSections[1] |= jumpIcon.enabled << 3
+        enabledSections[1] |= loopIcon.enabled << 4
+
+        // Current Album Artwork Index
+        // ...
+        enabledSections[2] = artwork.index
+
+        // Loop and LayerText Display
+        enabledSections[3] = loopTextToIndex(loopAndLayerText.text)
+
+        var sysEx = "F0 00 02 0B %1 08 0A 00 04 ".arg(device.d2h(midiDeviceId))
+
+        for (var i = 0; i < enabledSections.length; ++i) {
+            sysEx += device.d2h(enabledSections[i]) + " "
+        }
+
+        sysEx += "F7"
+
+        Midi.sendSysEx(sysEx)
+    }
+
+    property QObjProperty pUpgradeAction: Planck.createProperty("Upgrade", 3)
+    property bool doUpgrade: pUpgradeAction && pUpgradeAction.translator ? pUpgradeAction.translator.state : false
+
+    function sysExToIntList(sysExString) {
+        var valueList = sysExString.split(" ")
+        var result = []
+
+        for (var val in valueList) {
+            result.push(parseInt(valueList[val], 16))
+        }
+
+        return result
+    }
+
+    function sysEx(sysExString) {
+        var valueList = sysExToIntList(sysExString)
+
+        var code = valueList[6]
+
+        if (code === 0x10) {
+            console.log("Image decoding finished", sysExString)
+            imageSendingEnabled = true
+            updateDisplayElements()
+        } else if (code === 0x0f) {
+            uploadGate.handleReply(valueList[9])
+        }
+    }
+
+    property bool imageSendingEnabled: false
+
+    property Timer imageSendingEnableTimeout: Timer {
+        interval: 17000
+        repeat: false
+        onTriggered: {
+            if (!device.imageSendingEnabled) {
+                device.imageSendingEnabled = true
+                device.updateDisplayElements()
+            }
+        }
+    }
+
+    readonly property ArtworkUploadGate uploadGate: ArtworkUploadGate {}
+
+    Component.onCompleted: {
+        Midi.sendSysEx("F0 7E 00 06 01 F7")
+        sendDisplayElements()
+
+        console.log("Start decoding images")
+        imageSendingEnableTimeout.start()
+        Midi.sendSysEx("F0 00 02 0B %1 08 10 00 00 F7".arg(device.d2h(midiDeviceId))) // Start decoding images
+    }
+
+    Component.onDestruction: {
+        // Disable all
+        artwork.enabled = true
+        logo.enabled = true
+        platterPosition.enabled = false
+        slipPosition.active = false
+        loopAndLayerText.enabled = false
+        artwork.index = 0
+        loopAndLayerText.text = ""
+        jumpIcon.enabled = false
+        loopIcon.enabled = false
+        sendSlipRingAlpha()
+        sendDisplayElements()
+    }
+}
+===== JC11_Display_Assignments.qml =====
+import airAssignments 1.0
+import InputAssignment 0.1
+import OutputAssignment 0.1
+import QtQuick 2.0
+import WheelArtwork 1.0
+
+MidiAssignment {
+    id: assignment
+    objectName: "PRIME4 Wheel Display (" + device.side + ")"
+
+    readonly property string activeDeckIndex: Planck.getProperty("/GUI/Decks/Deck%1/ActiveDeck".arg(device.side))
+        .translator.string
+    readonly property QObjProperty pCurrentDeviceArtwork: Planck.getProperty(
+        "/Client/Librarian/DevicesController/CurrentDeviceArtwork"
+    )
+    readonly property bool hasCurrentDeviceArtwork: pCurrentDeviceArtwork && pCurrentDeviceArtwork.translator
+        ? pCurrentDeviceArtwork.translator.size > 0
+        : false
+
+    readonly property QObjProperty pSongLoaded: Planck.getProperty(
+        "/Engine/Deck%1/Track/SongLoaded".arg(activeDeckIndex)
+    )
+    readonly property bool songLoaded: pSongLoaded && pSongLoaded.translator ? pSongLoaded.translator.state : false
+
+    property bool isSwitchingLayer: false
+    property bool isChangingJumpSize: false
+
+    property int activeLayer: parseInt(activeDeckIndex) > 2 ? 1 : 0
+
+    readonly property QObjProperty pDeckColor: Planck.getProperty("/Engine/Deck%1/JogColor".arg(activeDeckIndex))
+    property color deckColor: pDeckColor && pDeckColor.translator ? pDeckColor.translator.color : Qt.rgba(1, 1, 1, 1)
+
+    property bool isLineIn: Planck.getProperty("/Engine/Mixer/Channel%1/Line".arg(activeDeckIndex)).translator.state
+
+    onDeckColorChanged: {
+        device.deckColor = deckColor
+    }
+
+    onSongLoadedChanged: {
+        loop.hide()
+        beatJump.hide()
+    }
+
+    Repeater {
+        model: device.side === "Left" ? leftModel : rightModel
+
+        property ListModel leftModel: ListModel {
+            ListElement {
+                deckIndex: 1
+            }
+            ListElement {
+                deckIndex: 3
+            }
+        }
+
+        property ListModel rightModel: ListModel {
+            ListElement {
+                deckIndex: 2
+            }
+            ListElement {
+                deckIndex: 4
+            }
+        }
+
+        Item {
+            Painter {
+                id: pantr
+                objectName: "Album Artwork Layer " + (index + 1)
+                height: 198
+                width: 198
+                format: Painter.AZ01_CENTER_WHEEL_DISPLAY
+
+                readonly property QObjProperty pAlbumArt: Planck.getProperty("/Engine/Deck%1/AlbumArt".arg(deckIndex))
+                readonly property var albumArt: pAlbumArt && pAlbumArt.translator ? pAlbumArt.translator.bytearray : ""
+
+                readonly property var currentDeviceArtwork: index == 0 &&
+                assignment.pCurrentDeviceArtwork &&
+                assignment.pCurrentDeviceArtwork.translator
+                    ? assignment.pCurrentDeviceArtwork.translator.bytearray
+                    : ""
+
+                property bool hasValidArtwork: false
+                readonly property ArtworkUploader uploader: ArtworkUploader {
+                    gate: device.uploadGate
+                    onRedraw: pantr.draw()
+                    onUploadFinished: {
+                        pantr.hasValidArtwork = true
+                        pantr.updateArtworkSettingsOnDevice()
+                    }
+                }
+                property bool isSelectedLayer: parseInt(assignment.activeDeckIndex) === deckIndex
+
+                onHasValidArtworkChanged: updateArtworkSettingsOnDevice()
+                onIsSelectedLayerChanged: updateArtworkSettingsOnDevice()
+
+                readonly property bool songLoaded: assignment.songLoaded
+                onSongLoadedChanged: updateArtworkSettingsOnDevice()
+
+                readonly property int deviceArtworkIndex: 3
+
+                readonly property bool isLineIn: assignment.isLineIn
+                onIsLineInChanged: updateArtworkSettingsOnDevice()
+
+                function updateArtworkSettingsOnDevice() {
+                    if (assignment.hasCurrentDeviceArtwork && index == 1) {
+                        return
+                    }
+
+                    if (isSelectedLayer) {
+                        device.artwork.enabled = true
+
+                        if (isLineIn) {
+                            device.artwork.index = 0
+                        } else if (assignment.hasCurrentDeviceArtwork) {
+                            device.artwork.index = deviceArtworkIndex
+                        } else if (hasValidArtwork && songLoaded) {
+                            device.artwork.index = index + 1
+                        } else {
+                            device.artwork.index = 0
+                        }
+                    }
+                }
+
+                Component.onCompleted: {
+                    draw()
+                    updateArtworkSettingsOnDevice()
+                }
+
+                onAlbumArtChanged: {
+                    if (!assignment.hasCurrentDeviceArtwork) {
+                        draw()
+                        updateArtworkSettingsOnDevice()
+                    }
+                }
+
+                onCurrentDeviceArtworkChanged: {
+                    draw()
+                    updateArtworkSettingsOnDevice()
+                }
+
+                function draw() {
+                    if (assignment.hasCurrentDeviceArtwork && index == 1) {
+                        return
+                    }
+
+                    if (!uploader.tryBegin()) {
+                        return
+                    }
+
+                    begin()
+
+                    clear("white")
+                    translate(width, height)
+                    rotate(180)
+
+                    if (!drawByteArray(
+                            assignment.hasCurrentDeviceArtwork ? currentDeviceArtwork : albumArt,
+                            0,
+                            0,
+                            width,
+                            height
+                        )) {
+                        hasValidArtwork = false
+                        return
+                    }
+
+                    drawHole("black", Qt.rect(0, 0, width, height), Qt.point(width / 2, height / 2), width / 2 - 4)
+
+                    var data = imageToByteArrays(
+                        assignment.hasCurrentDeviceArtwork ? deviceArtworkIndex : 1 + index,
+                        0x08,
+                        device.midiDeviceId
+                    )
+
+                    Midi.sendByteArraysPaced(data)
+                    uploader.uploaded(data.length)
+
+                    device.setElementARGB(0, Qt.rgba(1.0, 1.0, 1.0, device.artwork.alpha))
+                }
+            }
+        }
+    }
+
+    Item {
+        objectName: "Logo"
+
+        readonly property bool logoEnabled: !assignment.hasCurrentDeviceArtwork && !assignment.songLoaded
+        onLogoEnabledChanged: device.logo.enabled = logoEnabled
+        Component.onCompleted: device.logo.enabled = logoEnabled
+    }
+
+    Item {
+        id: platterPosition
+        objectName: "Platter Position"
+
+        readonly property bool platterPositionEnabled: assignment.songLoaded && !assignment.isLineIn
+        onPlatterPositionEnabledChanged: device.platterPosition.enabled = platterPositionEnabled
+
+        Timer {
+            interval: 12
+            running: platterPosition.platterPositionEnabled
+            repeat: true
+
+            property int lastPos: 0
+            property int lastSlipPos: 0
+
+            readonly property real divider: 60.0 / (33.0 + 1.0 / 3.0)
+            readonly property int mod: divider * 44100.0
+
+            property var positionItems: [
+                Planck.createPositionItem("/Private/Deck%1/MidiSamplePosition".arg(device.side === "Left" ? 1 : 2)),
+                Planck.createPositionItem("/Private/Deck%2/MidiSamplePosition".arg(device.side === "Left" ? 3 : 4)),
+            ]
+
+            Component.onDestruction: {
+                Planck.destroyPositionItem(positionItems[0])
+                Planck.destroyPositionItem(positionItems[1])
+
+                positionItems = []
+            }
+
+            onTriggered: {
+                var posItem = positionItems[assignment.activeLayer]
+
+                if (posItem) {
+                    posItem.update()
+                    var pos = posItem.currentPosition()
+                    var slipPos = posItem.currentSlipPosition()
+
+                    if (pos !== lastPos) {
+                        lastPos = pos
+                        const modulo = ((pos % mod) + mod) % mod
+                        const angle = modulo / 44100.0 / divider
+                        Midi.sendPitch(0, angle)
+                    }
+                    if (slipPos !== lastSlipPos) {
+                        lastSlipPos = slipPos
+                        const modulo = ((slipPos % mod) + mod) % mod
+                        const slipAngle = modulo / 44100.0 / divider
+                        Midi.sendPitch(1, slipAngle)
+                    }
+                }
+            }
+        }
+    }
+
+    Item {
+        objectName: "Slip Position"
+
+        readonly property QObjProperty pSlipModeActive: Planck.getProperty(
+            "/Engine/Deck%1/Track/SlipModeActive".arg(assignment.activeDeckIndex)
+        )
+        readonly property bool slipModeActive: pSlipModeActive && pSlipModeActive.translator
+            ? pSlipModeActive.translator.state
+            : false
+
+        readonly property bool slipModeEnabled: device.slipPosition.active =
+            slipModeActive && assignment.songLoaded && !assignment.isLineIn
+        onSlipModeEnabledChanged: device.slipPosition.active = slipModeEnabled
+    }
+
+    Item {
+        id: loop
+        objectName: "Loop"
+
+        readonly property QObjProperty pAutoLoopIndex: Planck.getProperty(
+            "/Engine/Deck%1/Track/AutoLoopIndex".arg(assignment.activeDeckIndex)
+        )
+        readonly property int currentIndex: pAutoLoopIndex.translator ? pAutoLoopIndex.translator.index : 0
+        readonly property bool editable: pAutoLoopIndex.translator ? pAutoLoopIndex.translator.editable : false
+
+        readonly property QObjProperty pLoopEnableState: Planck.getProperty(
+            "/Engine/Deck%1/Track/LoopEnableState".arg(assignment.activeDeckIndex)
+        )
+        readonly property bool loopEnableState: pLoopEnableState && pLoopEnableState.translator
+            ? pLoopEnableState.translator.state
+            : false
+
+        readonly property bool loopEnabled: loopEnableState &&
+            !assignment.isSwitchingLayer &&
+            !assignment.isLineIn &&
+            !assignment.isChangingJumpSize
+        onLoopEnabledChanged: {
+            loopHideTimer.stop()
+            if (loopEnabled) {
+                show()
+            } else {
+                hide()
+            }
+        }
+
+        readonly property bool isSwitchingLayer: assignment.isSwitchingLayer
+        onIsSwitchingLayerChanged: {
+            if (!isSwitchingLayer) {
+                device.loopAndLayerText.text = loopText
+            }
+        }
+
+        readonly property bool isChangingJumpSize: assignment.isChangingJumpSize
+        onIsChangingJumpSizeChanged: {
+            if (!isChangingJumpSize) {
+                device.loopAndLayerText.text = loopText
+            }
+        }
+
+        readonly property QObjProperty pAutoLoopLabel: Planck.getProperty(
+            "/Engine/Deck%1/Track/AutoLoopLabel%2".arg(assignment.activeDeckIndex).arg(currentIndex + 1)
+        )
+        readonly property string loopText: editable
+            ? pAutoLoopLabel.translator
+                ? pAutoLoopLabel.translator.string
+                : ""
+            : "--"
+        onLoopTextChanged: {
+            if (!assignment.isSwitchingLayer) {
+                show()
+            }
+        }
+
+        function show() {
+            if (assignment.songLoaded) {
+                beatJump.hide()
+                device.loopAndLayerText.text = loopText
+                device.loopAndLayerText.enabled = true
+                device.artwork.alpha = 0.5
+                device.loopIcon.enabled = true
+
+                if (!loopEnabled) {
+                    loopHideTimer.restart()
+                }
+            }
+        }
+
+        function hide() {
+            loopHideTimer.stop()
+            device.loopAndLayerText.enabled = false
+            device.artwork.alpha = 0.85
+            device.loopIcon.enabled = false
+        }
+
+        Timer {
+            id: loopHideTimer
+            interval: 1000
+            repeat: false
+            onTriggered: loop.hide()
+        }
+    }
+
+    Item {
+        objectName: "Beat Jump"
+        id: beatJump
+
+        readonly property QObjProperty pBeatJumpIndex: Planck.getProperty(
+            "/Engine/Deck%1/Track/BeatJump/BeatJumpIndex".arg(assignment.activeDeckIndex)
+        )
+        readonly property int currentIndex: pBeatJumpIndex.translator ? pBeatJumpIndex.translator.index : 0
+        readonly property bool editable: pBeatJumpIndex.translator ? pBeatJumpIndex.translator.editable : false
+
+        readonly property QObjProperty pBeatJumpLabel: Planck.getProperty(
+            "/Engine/Deck%1/Track/BeatJump/BeatJumpLabel%2".arg(assignment.activeDeckIndex).arg(currentIndex + 1)
+        )
+        readonly property string beatJumpText: editable
+            ? pBeatJumpLabel.translator
+                ? pBeatJumpLabel.translator.string
+                : ""
+            : "--"
+        onBeatJumpTextChanged: {
+            beatJumpHideTimer.stop()
+            if (!assignment.isSwitchingLayer) {
+                show()
+            }
+        }
+
+        function show() {
+            if (assignment.songLoaded) {
+                loop.hide()
+                assignment.isChangingJumpSize = true
+                device.loopAndLayerText.text = beatJumpText
+                device.loopAndLayerText.enabled = true
+                device.artwork.alpha = 0.5
+                device.jumpIcon.enabled = true
+                beatJumpHideTimer.restart()
+            }
+        }
+
+        function hide() {
+            beatJumpHideTimer.stop()
+            device.loopAndLayerText.enabled = false
+            device.artwork.alpha = 0.85
+            device.jumpIcon.enabled = false
+            assignment.isChangingJumpSize = false
+        }
+
+        Timer {
+            id: beatJumpHideTimer
+            interval: 1000
+            repeat: false
+            onTriggered: beatJump.hide()
+        }
+    }
+
+    Item {
+        objectName: "LineIn"
+
+        readonly property bool isLineIn: assignment.isLineIn
+
+        onIsLineInChanged: {
+            if (assignment.isLineIn) {
+                device.logo.enabled = true
+            } else {
+                device.logo.enabled = !assignment.hasCurrentDeviceArtwork && !assignment.songLoaded
+            }
+        }
+    }
+
+    Item {
+        id: deckLayer
+        objectName: "Layer"
+
+        readonly property int viewLayer: assignment.activeLayer
+
+        readonly property QObjProperty pSongLoaded: Planck.getProperty(
+            "/Engine/Deck%1/Track/SongLoaded".arg(assignment.activeDeckIndex)
+        )
+        readonly property bool songLoaded: pSongLoaded && pSongLoaded.translator ? pSongLoaded.translator.state : false
+
+        onViewLayerChanged: {
+            show()
+            viewLayerHideTimer.restart()
+        }
+
+        function show() {
+            assignment.isSwitchingLayer = true
+            device.logo.enabled = false
+            device.loopAndLayerText.text = assignment.activeDeckIndex
+            device.loopAndLayerText.enabled = true
+            device.artwork.alpha = 0.5
+            device.jumpIcon.enabled = false
+            device.loopIcon.enabled = false
+        }
+
+        function hide() {
+            device.logo.enabled = !assignment.hasCurrentDeviceArtwork && !assignment.songLoaded
+            device.loopAndLayerText.enabled = false
+            device.artwork.alpha = 0.85
+            assignment.isSwitchingLayer = false
+        }
+
+        Timer {
+            id: viewLayerHideTimer
+            interval: 1000
+            onTriggered: deckLayer.hide()
+        }
+    }
+
+    OutputAssignment {
+        objectName: "Screen Brightness"
+
+        readonly property string screenBrightness: Planck.getProperty("/Client/Preferences/WheelDisplayBrightness")
+            .translator.string
+        onScreenBrightnessChanged: send()
+
+        function send() {
+            var brightness = 0
+            if (screenBrightness === "Low") {
+                brightness = 15
+            } else if (screenBrightness === "Mid") {
+                brightness = 70
+            } else if (screenBrightness === "High") {
+                brightness = 105
+            } else if (screenBrightness === "Max") {
+                brightness = 127
+            }
+
+            Midi.sendSysEx(
+                "F0 00 02 0B %1 08 7c 00 01 %2 F7".arg(device.d2h(device.midiDeviceId)).arg(device.d2h(brightness))
+            )
+        }
+
+        Component.onCompleted: send()
+    }
+}
+===== JC11_Mixer_Device.qml =====
+import airAssignments 1.0
+import InputAssignment 0.1
+import OutputAssignment 0.1
+import Device 0.1
+import QtQuick 2.0
+import Planck 1.0
+
+Device {
+    id: device
+
+    controls: []
+    useGlobalShift: false
+    numberOfLayers: 0
+
+    Component.onCompleted: {
+        // Prime 4 Mixer Assignment
+        Midi.sendSysEx("F0 7E 00 06 01 F7")
+
+        Midi.sendControlChange(0, 0x48, 0)
+        Midi.sendControlChange(1, 0x48, 1)
+        Midi.sendControlChange(2, 0x48, 2)
+        Midi.sendControlChange(3, 0x48, 3)
+        Midi.sendNoteOn(0, 0x15, 0)
+        Midi.sendNoteOn(0, 0x16, 0)
+        Midi.sendNoteOn(0, 0x17, 0)
+        Midi.sendNoteOn(0, 0x18, 0)
+    }
+
+    Component.onDestruction: {
+        if (Planck.quitReason() === QuitReasons.ControllerMode) {
+            //Setting external usb mode
+            Midi.sendSysEx("F0 00 02 0B 00 08 63 00 01 01 F7")
+        }
+    }
+
+    //issuing this cc in Component.onCompleted doesn't have any effect
+    //it is stopped when we receive ACK for usb mode
+    property Timer mixerModeDelayedSetup: Timer {
+        interval: 2500
+        repeat: true
+        running: true
+        onTriggered: {
+            //Enabling mixer LED control...
+            Midi.sendSysEx("F0 00 02 0B 00 08 65 00 01 01 F7")
+
+            //Setting normal usb mode...
+            Midi.sendSysEx("F0 00 02 0B 00 08 63 00 01 00 F7")
+
+            //Routing Mic into USB1/2 output...
+            Midi.sendControlChange(0x0f, 0x68, 1)
+
+            //PRIME 4 Query Cue State
+            Midi.sendSysEx("F0 00 02 0B 00 08 4D 00 00 F7")
+
+            //Setting internal software mixer...
+            Midi.sendSysEx("F0 00 02 0B 00 08 63 00 01 02 F7")
+        }
+    }
+
+    function sysExToIntList(sysExString) {
+        var valueList = sysExString.split(" ")
+        var result = []
+
+        for (var i = 0; i < valueList.length; i++) {
+            result.push(parseInt(valueList[i], 16))
+        }
+
+        return result
+    }
+
+    function sysEx(sysExString) {
+        var valueList = sysExToIntList(sysExString)
+        var result = ""
+
+        if (Planck.quitReason() !== QuitReasons.ControllerMode &&
+            valueList[1] === 0x00 &&
+            valueList[2] === 0x02 &&
+            valueList[3] === 0x0b &&
+            valueList[6] === 0x63) {
+            if (valueList[9] === 0x00) {
+                // Normal usb mode has been set.
+                mixerModeDelayedSetup.stop()
+            } else {
+                // Re-Setting Software Mixer mode.
+                Midi.sendSysEx("F0 00 02 0B 00 08 63 00 01 02 F7")
+            }
+        }
+
+        const cueStateResponse = [0xf0, 0x00, 0x02, 0x0b, 0x00, 0x08, 0x4d]
+        if (valueList[1] === cueStateResponse[1] &&
+            valueList[2] === cueStateResponse[2] &&
+            valueList[3] === cueStateResponse[3] &&
+            valueList[6] === cueStateResponse[6]) {
+            let cueInfo = valueList[9]
+            for (let j = 0; j < 4; j++) {
+                let state = Boolean(cueInfo & (1 << j))
+                Planck.getProperty("/Engine/Deck%1/PFL".arg(j + 1)).translator.state = state
+            }
+        }
+    }
+}
+===== JC11_Controller_Device.qml =====
+import airAssignments 1.0
+import InputAssignment 0.1
+import OutputAssignment 0.1
+import Device 0.1
+import QtQuick 2.0
+import Planck 1.0
+
+Device {
+    id: device
+
+    property real gamma: 3.5
+    property real padGamma: 3.5
+
+    controls: []
+    useGlobalShift: false
+    numberOfLayers: 0
+
+    readonly property QObjProperty pRunningDark: Planck.getProperty("/Client/PowerHandler/RunningDark")
+    readonly property bool isRunningDark: pRunningDark && pRunningDark.translator && pRunningDark.translator.state
+    onIsRunningDarkChanged: {
+        if (isRunningDark) {
+            Midi.sendNoteOn(0, 117, 0)
+        } else {
+            for (var channel in currentColors) {
+                for (var key in currentColors[channel]) {
+                    sendColor(channel, key, currentColors[channel][key])
+                }
+            }
+            for (var channel in currentSimpleColors) {
+                for (var simpleKey in currentSimpleColors[channel]) {
+                    sendSimpleColor(channel, simpleKey, currentSimpleColors[channel][simpleKey])
+                }
+            }
+        }
+    }
+
+    property QObjProperty pCalibratePlatter: Planck.getProperty("/GUI/Scripted/CalibratePlatter")
+    property bool calibratePlatter: pCalibratePlatter &&
+        pCalibratePlatter.translator &&
+        pCalibratePlatter.translator.state
+    onCalibratePlatterChanged: {
+        if (calibratePlatter) {
+            Midi.sendSysEx("F0 00 02 0B 7F 08 7D 00 02 10 7F F7")
+        }
+    }
+
+    ///////////////////////////////////////////////////////////////////////////
+    // Setup
+
+    function sendInitializationMessage() {
+        Midi.sendSysEx("F0 00 02 0B 7f 08 60 00 04 04 01 01 03 F7")
+    }
+
+    property Timer initTimer: Timer {
+        interval: 1000
+        repeat: false
+        onTriggered: {
+            device.isInitializing = false
+            device.dimLedsOnStartup()
+        }
+    }
+
+    property bool isInitializing: false
+
+    Component.onCompleted: {
+        currentColors = {}
+        currentSimpleColors = {}
+
+        Midi.sendSysEx("F0 7E 00 06 01 F7")
+
+        isInitializing = true
+
+        requestPowerOnButtonState()
+
+        sendInitializationMessage()
+
+        initTimer.start()
+    }
+
+    Component.onDestruction: {
+        if (Planck.quitReason() === QuitReasons.ControllerMode) {
+            Midi.sendNoteOn(0, 117, 1) // Dim all LEDs
+        } else {
+            Midi.sendNoteOff(0, 117) // Turn all LEDs off
+        }
+    }
+
+    property var currentColors
+    property var currentSimpleColors
+
+    function dec2hex(d) {
+        return (+d).toString(16).toUpperCase()
+    }
+
+    function midiColorChannel(c, gamma) {
+        return dec2hex(Math.min(127, Math.max(0, Math.floor(Math.pow(c, gamma) * 127))))
+    }
+
+    function mapColor(color) {
+        return Qt.rgba(color.r, color.g, color.b, color.a)
+    }
+
+    function midiColor(color, gamma) {
+        var c = mapColor(color)
+        return midiColorChannel(c.r, gamma) + " " + midiColorChannel(c.g, gamma) + " " + midiColorChannel(c.b, gamma)
+    }
+
+    function sendNoteOn(channel, index, value) {
+        Midi.sendNoteOn(channel, index, value)
+    }
+
+    function sendSimpleColor(channel, index, value) {
+        if (!currentSimpleColors[channel]) {
+            currentSimpleColors[channel] = {}
+        }
+
+        currentSimpleColors[channel][index] = value
+
+        if (isRunningDark) return
+
+        if (value === 0) {
+            Midi.sendNoteOff(channel, index)
+        } else {
+            Midi.sendNoteOn(channel, index, value)
+        }
+    }
+
+    //Color Send Function
+    function sendColor(channel, index, color) {
+        if (!currentColors[channel]) {
+            currentColors[channel] = {}
+        }
+        currentColors[channel][index] = color
+
+        if (isRunningDark) {
+            return
+        }
+
+        var g = device.gamma
+        if (index >= 15 && index <= 23) {
+            g = device.padGamma
+        }
+
+        var sysEx =
+            "F0 00 02 0B 7F 08 03 00 05 " + dec2hex(channel) + " " + dec2hex(index) + " " + midiColor(color, g) + " F7"
+        Midi.sendSysEx(sysEx)
+    }
+
+    property list<Item> oleds
+    property bool enablePartialOledUpdates: false
+
+    Repeater {
+        model: 8
+        Item {
+            id: self
+            property var buffer
+
+            function numberToHex(num) {
+                var result = "0x"
+                if (num < 0x10) {
+                    result += "0"
+                }
+                result += num.toString(16)
+                return result
+            }
+
+            function buildSysEx(painter, x, y, w, h) {
+                var result = "00 02 0B 7F 08 0B"
+
+                var imageData = painter.imageToString(x, y, w, h)
+                var dataLen = (imageData.length + 1) / 3 + 5
+
+                result += " " + numberToHex((dataLen >> 7) & 0x7f)
+                result += " " + numberToHex(dataLen & 0x7f)
+                result += " " + index.toString(16)
+                result += " " + numberToHex(y / 8)
+                result += " " + numberToHex(y / 8 + h / 8)
+                result += " " + numberToHex(x) + " "
+                result += " " + numberToHex(x + w - 1)
+                result += " " + imageData
+
+                return result
+            }
+
+            function update(painter) {
+                if (device.enablePartialOledUpdates) {
+                    var i = 0
+                    var bufToSend = []
+                    for (var y = 0; y < 4; y++) {
+                        for (var x = 0; x < 16; x++) {
+                            var result = buildSysEx(painter, x * 8, y * 8, 8, 8)
+                            if (buffer[i] !== result) {
+                                //Midi.sendSysEx(result);
+                                buffer[i] = result
+                                bufToSend.push(result)
+                            }
+                            i++
+                        }
+                    }
+
+                    if (bufToSend.length < 20) {
+                        for (var i = 0; i < bufToSend.length; i++) {
+                            Midi.sendSysEx(bufToSend[i])
+                        }
+                    } else {
+                        var fullSysEx = buildSysEx(painter, 0, 0, 128, 32)
+                        Midi.sendSysEx(fullSysEx)
+                    }
+                } else {
+                    var fullSysEx = buildSysEx(painter, 0, 0, 128, 32)
+                    Midi.sendSysEx(fullSysEx)
+                }
+            }
+
+            Component.onCompleted: {
+                var b = []
+                for (var i = 0; i < 4 * 16; i++) {
+                    b.push("")
+                }
+
+                buffer = b
+                device.oleds.push(self)
+            }
+        }
+    }
+
+    function requestPowerOnButtonState() {
+        Midi.sendSysEx("F0 00 02 0B 7F 08 42 00 00 F7")
+    }
+
+    function sysExToIntList(sysExString) {
+        var valueList = sysExString.split(" ")
+        var result = []
+
+        for (var i = 0; i < valueList.length; i++) {
+            result.push(parseInt(valueList[i], 16))
+        }
+
+        return result
+    }
+
+    function sysEx(sysExString) {
+        //console.info("Received SysEx:", sysExString)
+        var valueList = sysExToIntList(sysExString)
+        var result = ""
+
+        // 0xf0 0x00 0x02 0x0b 0x00 0x06 0x42 0x00 0x01 0x01 0xf7
+        if (valueList[1] === 0x00 && valueList[2] === 0x02 && valueList[3] === 0x0b && valueList[6] === 0x42) {
+            if (valueList[9] === 0x0) {
+                console.log("Power on self request: No special power on request")
+            } else if (valueList[9] === 0x1) {
+                console.log("Power on self request: Request test-mode entry")
+                quitToTestApp()
+            }
+        }
+    }
+
+    function dimLedsOnStartup() {
+        // See comments in AIRDJ-7974: It's easier to just set these LEDs to dim
+        // than to ping-pong with hardware team to get the initial state right.
+        device.sendSimpleColor(15, 11, 1) //Split
+        device.sendSimpleColor(15, 35, 1) //Mic Talkover
+        device.sendSimpleColor(15, 36, 1) //Mic 1 On/Off
+        device.sendSimpleColor(15, 37, 1) //Mic 2 On/Off
+        device.sendSimpleColor(15, 38, 1) //Mic 1 Echo On/Off
+        device.sendSimpleColor(15, 39, 1) //Mic 2 Echo On/Off
+    }
+}
+root@prime4:~# 

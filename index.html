@@ -174,6 +174,7 @@
     <a href="#firmware">Firmware &amp; Patcher</a>
     <a href="#midi">MIDI &amp; Shims</a>
     <a href="#touch">Touch &amp; Memory Map</a>
+    <a href="#libraries">Biblioteki &amp; SD</a>
     <a href="#docs">Docs</a>
   </div>
 </nav>
@@ -184,7 +185,7 @@
   <section id="emulator">
     <h2>Emulator przełączania &amp; Diagnostyka SSH</h2>
     <p class="lead">
-      Wirtualny symulator kontraktu <strong>EngineX OS (test-482-prime4) → Dual Boot Switch → PrimeBox</strong>
+      Wirtualny symulator kontraktu <strong>EngineX OS (test-482-prime4) → Dual Boot Switch → DualBootDenonEngine</strong>
       dla <strong>Denon Prime 4 (JC11)</strong>. Odtwarza dokładny przepływ z repozytorium
       (<code>dual-os-helper</code> → <code>enginex-rkb.service</code> → <code>launch.sh</code> → <code>fix-dev.sh</code> → <code>rbp</code>)
       oraz pozwala zdiagnozować realne logi z konsoli.
@@ -544,10 +545,131 @@ with open(f'/proc/{pid}/mem','rb') as f:
 PY</pre>
   </section>
 
+  <!-- ================= LIBRARIES, WAVEFORMS & SD ================= -->
+  <section id="libraries">
+    <h2>Biblioteki, Waveformy (<code>eng2rb</code>) &amp; Karta SD</h2>
+    <p class="lead">
+      Statyczny, bez-zależnościowy analizator w czystym C (<code>eng2rb</code>) kompilowany i pakowany automatycznie przez
+      <code>install.sh</code> do <code>DOWGRANIA/data/enginex/rkb/assets/eng2rb</code>. Działa zarówno na <strong>XDJ-RX3</strong>,
+      jak i <strong>XDJ-XZ</strong> jako osobny proces niskiego priorytetu (<code>nice -n 15</code>, <code>ionice -c 3</code>).
+    </p>
+
+    <div class="grid2">
+      <div class="card">
+        <h3>Duże waveformy &amp; beatgrid</h3>
+        <ul>
+          <li>Analiza luźnych plików <code>WAV</code>, <code>AIFF</code>, <code>FLAC</code>, <code>MP3</code> (ID3v2 + Xing/LAME) i <code>M4A</code>.</li>
+          <li>Generuje <code>ANLZ0000.{DAT,EXT,2EX}</code>: podglądy <code>PWAV</code>/<code>PWV2</code>/<code>PWV4</code>/<code>PWV6</code> oraz <strong>duży waveform 150 Hz</strong> (mono <code>PWV3</code>, RGB <code>PWV5</code>, 3-Band <code>PWV7</code>).</li>
+          <li>Beatgrid <code>PQTZ</code> z kompensacją opóźnienia enkodera LAME i automatyczna playlista <em>„DualBootDenonEngine Analyzed”</em>.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Playlisty &amp; foldery Engine DJ</h3>
+        <ul>
+          <li>Odczyt <code>Engine Library/Database2/m.db</code> wyłącznie w trybie <strong>READ-ONLY</strong> (zero modyfikacji bazy Denon).</li>
+          <li>Import playlist, zagnieżdżonych folderów (<code>raw_is_folder=4</code>), kolejności utworów (<code>nextEntityId</code>), hot cue i loopów (<code>PCOB</code>/<code>PCO2</code>).</li>
+          <li>Odświeżenie <code>export.pdb</code> po zmianie samych playlist w <code>m.db</code> bez ponownej analizy audio (<code>#MDB</code> w cache).</li>
+        </ul>
+      </div>
+    </div>
+
+    <h3>Zero-write shadow overlay &amp; automatyczne łączenie bibliotek (bez markerów i bez zapisu na USB/SD)</h3>
+    <p>
+      Zamiast kopiować lub podmieniać <code>export.pdb</code> na pendrivie, <code>usb-watch.sh</code> uruchamia <code>eng2rb</code>
+      z flagą <code>--out-root</code>. Wygenerowane pliki trafiają wyłącznie do lokalnej warstwy shadow na konsoli
+      (<code>/tmp/eng2rb-shadow/usb{1,2}</code> w RAM lub fallback <code>/data/eng2rb-shadow/usb{1,2}</code>) i są udostępniane
+      <code>rbp</code> przez read-only <code>overlayfs</code> (lub fallback <code>mount --bind</code>). Fizyczny pendrive/karta SD
+      pozostaje w <strong>100% nietknięty</strong> — działa nawet z zablokowanym przełącznikiem <code>LOCK</code> na karcie SD.
+    </p>
+    <table>
+      <thead>
+        <tr><th>Zawartość pendrive / karty SD</th><th>Automatyczne zachowanie (zero zapisów na nośniku)</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Tylko <strong>Rekordbox</strong> (<code>export.pdb</code>)</td>
+          <td>Fast-path exit <code>2</code> — <strong>bezpośredni mount</strong>, zero narzutu RAM/CPU i zero zmian.</td>
+        </tr>
+        <tr>
+          <td>Tylko <strong>Engine DJ</strong> (<code>m.db</code>)</td>
+          <td>Odczyt <code>m.db</code> read-only → playlisty, foldery, cue/loopy i waveformy 150 Hz trafiają do warstwy shadow.</td>
+        </tr>
+        <tr>
+          <td><strong>Obie biblioteki</strong> (Rekordbox + Engine DJ)</td>
+          <td>Odczyt <strong>obu baz</strong> read-only i automatyczne scalenie w shadow: oryginalne playlisty Rekordboxa i ich <code>ANLZ</code> zostają na korzeniu (zero duplikatów), a playlisty/foldery Engine DJ pojawiają się równolegle w folderze <strong>„Engine DJ”</strong>.</td>
+        </tr>
+        <tr>
+          <td>Luźne pliki audio</td>
+          <td>Analiza do shadow + waveformy 150 Hz + playlista <em>„DualBootDenonEngine Analyzed”</em> (wyłączenie: <code>DUALBOOTDENONENGINE-WAVE-OFF</code> lub <code>ENGINEX-RB-OFF</code>).</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="note">
+      <strong>Bezpieczeństwo podczas grania:</strong> jeśli jakikolwiek utwór audio jest aktualnie otwarty z danego nośnika,
+      <code>usb-watch.sh</code> odracza zamontowanie warstwy shadow w <code>rbp</code> do zakończenia odtwarzania.
+      Po wyjęciu nośnika warstwa shadow jest automatycznie odmontowywana i czyszczona.
+    </div>
+
+    <h3>Gniazdo karty SD w Denon Prime 4 (XDJ-RX3 i XDJ-XZ)</h3>
+    <p>
+      <code>usb-watch.sh</code> rozpoznaje karty <code>/dev/mmcblk*</code> o typie <code>SD</code>, <code>SDHC</code> lub <code>SDXC</code>
+      (oraz inne nie-eMMC z <code>removable=1</code>), wykluczając pamięć wewnętrzną <code>eMMC</code>, partycje <code>boot*</code>/<code>rpmb*</code>
+      i dyski systemowe. Zewnętrzna karta SD jest zawsze traktowana jako nośnik wymienny (nawet jeśli jądro zgłasza <code>removable=0</code>)
+      i oznaczana w <code>/tmp/dualboot_usb_state</code> polami <code>slot1_is_sd</code> / <code>slot2_is_sd</code>.
+    </p>
+    <pre><span class="c"># Bezpieczne odmontowanie karty SD (XDJ-RX3 / XDJ-XZ):</span>
+sh /data/usb-watch.sh eject sd
+
+<span class="c"># Podgląd stanu slotów USB/SD i analizatora eng2rb:</span>
+sh /data/usb-watch.sh status
+
+<span class="c"># Wyłączenie auto-analizy globalnie (przed startem):</span>
+DUALBOOTDENONENGINE_AUTO_ANALYZE=0 sh /data/usb-watch.sh start</pre>
+
+    <h3>Mod <code>Tratosca/rx3-toolkit</code> (wyłącznie XDJ-RX3)</h3>
+    <p>
+      <code>install.sh</code> integruje <a href="https://github.com/Tratosca/rx3-toolkit" target="_blank" rel="noopener">Tratosca/rx3-toolkit</a>
+      poprzez <code>scripts/build-rx3-toolkit.sh</code> <strong>wyłącznie dla XDJ-RX3 v1.20</strong> (na XDJ-XZ jest zawsze pomijany
+      i nigdy nie trafia do <code>LD_PRELOAD</code>). Na Prime 4 nie jest potrzebny szyfrowany obraz <code>autoexec.bin</code> —
+      <code>launch.sh</code> ładuje <code>/usr/lib/rx3toolkit.so</code> bezpośrednio po shimach Prime 4
+      (<code>fbshim.so:audioshim.so:knobshim.so:rx3toolkit.so</code>).
+    </p>
+    <ul>
+      <li><strong>Weryfikacja binarki (VPS):</strong> sprawdzanie ARM32 soft-float EABI5, brak hard-float VFP, brak <code>bcmp</code> (nieobecnego w glibc 2.13) oraz brak symboli <code>GLIBC_2.14+</code> / <code>__isoc23_</code> / <code>_time64</code>.</li>
+      <li><strong>Zero-write + Prime 4:</strong> <code>usb-watch.sh</code> zachowuje foldery <code>RX3_STEMS/</code> i <code>RX3_RUNTIME/</code> w warstwie shadow read-only, a <code>launch.sh</code> podmontowuje wewnętrzny zapisywalny katalog <code>/data/rx3-toolkit</code>. Audio słuchawek (CH 3–4 dla Touch Cue), dotyk oraz 6 trybów Color FX działają przez istniejące shimy Prime 4.</li>
+      <li><strong>Uczciwe ograniczenie:</strong> odczyt <code>RX3_STEMS/</code> i <code>RX3_RUNTIME/settings.cfg</code> z USB/SD działa bez modyfikowania nośnika; bezpośrednie zapisy do USB przez kod upstream wrócą <code>EROFS</code>, dopóki upstream nie użyje <code>RX3_TOOLKIT_RUNTIME=/data/rx3-toolkit</code>.</li>
+      <li><strong>Bezpieczeństwo na imprezie (auto-fallback):</strong> jeśli <code>rbp</code> z <code>rx3toolkit.so</code> wyjdzie błędem w pierwszych 8 s, <code>launch.sh</code> zapisuje <code>/data/rbp-p-rx3toolkit-crash.log</code> i automatycznie uruchamia stockowego XDJ-RX3.</li>
+    </ul>
+    <pre><span class="c"># Ręczne wyłączenie / włączenie rx3-toolkit na Prime 4 (bez przeinstalowywania):</span>
+touch /data/rx3-toolkit.off
+rm -f /data/rx3-toolkit.off
+
+<span class="c"># Opcje podczas budowania na Ubuntu VPS (w trybie interaktywnym wybór: 1) stock, 2) +rx3-toolkit):</span>
+sudo ./install.sh extracted/ --target=all --no-rx3-toolkit
+sudo ./install.sh extracted/ --target=rx3 --require-rx3-toolkit
+sudo ./install.sh extracted/ --target=rx3 --rx3-toolkit-src=/sciezka/rx3-toolkit</pre>
+
+    <h3>Przyciski ekranowe HUD — Eject &amp; Ustawienia (XDJ-RX3 i XDJ-XZ)</h3>
+    <p>
+      Na obu modelach — <strong>XDJ-RX3 (1280×800)</strong> i <strong>XDJ-XZ (800×480)</strong> — w prawym górnym rogu ekranu
+      (dostępne także obok widoku nośników/<code>SOURCE</code>) wyświetlany jest kompaktowy, półprzezroczysty pasek przycisków:
+    </p>
+    <ul>
+      <li><strong><code>USB1</code> / <code>SD1</code> / <code>USB2</code> / <code>SD2</code> (nośniki wymienne):</strong> bezpieczne odmontowanie na <strong>2 kliknięcia</strong> (pierwsze uzbraja pomarańczowe <code>EJ?</code> na 4 s, drugie odmontowuje przez <code>/tmp/dualboot_eject_req</code>; kliknięcie poza przyciskiem anuluje).</li>
+      <li><strong><code>INT</code> (ikona kłódki):</strong> dysk wewnętrzny SATA Prime 4 — <strong>podwójnie zablokowany</strong> przed odmontowaniem (odrzucany w <code>fbshim-tsc.c</code> oraz w <code>usb-watch.sh</code>, miga na pomarańczowo <code>LOCK</code>).</li>
+      <li><strong><code>+</code> (rozwijany pasek sekcji):</strong> otwiera rząd przycisków dla sekcji XDJ-RX3/XZ bez dedykowanego klawisza na Prime 4 — <code>SRC</code> (<code>SOURCE</code>), <code>INFO</code>, <code>TAG</code> (Tag List), <code>LNK</code> (LINK), <code>RB</code> (Rekordbox MIDI) oraz <code>MIC</code> (przez <code>/tmp/dualboot_hud_cmd</code> → <code>knobshim2.c</code>).</li>
+      <li><strong><code>SET</code> (ikona trybika):</strong> otwiera natywne menu <strong>UTILITY / Ustawienia</strong> na <strong>XDJ-RX3 i XDJ-XZ</strong> (wysyła <code>/tmp/dualboot_menu_req</code> do <code>knobshim2.c</code>).</li>
+    </ul>
+    <pre><span class="c"># Konfiguracja paska HUD w /data/enginex/rkb/profile:</span>
+DUALBOOT_HUD=1                 <span class="c"># 0 = ukryj przyciski</span>
+DUALBOOT_HUD_POS=top-right     <span class="c"># top-right | top-left | bottom-right</span></pre>
+  </section>
+
   <!-- ================= DOCS ================= -->
   <section id="docs">
     <h2>Docs — build, instalacja, obsługa</h2>
-    <p class="lead">Wszystkie polecenia potrzebne do zbudowania runtime i wgrania go na konsolę.</p>
+    <p class="lead">Wszystkie polecenia potrzebne do zbudowania runtime (w tym <code>eng2rb</code>) i wgrania go na konsolę.</p>
 
     <h3>Build (Ubuntu / VPS)</h3>
     <pre><span class="c"># jedno polecenie: firmware + klucze + build + DOWGRANIA/</span>
@@ -614,9 +736,9 @@ ssh root@&lt;IP_KONSOLI&gt; 'sh /data/fix-on-deck.sh'</pre>
 ├── deploy/                   paczki dla Prime 4 (rkb + rootfs)
 ├── mods/dual-os-switch/      źródła wtyczki (Go + QML)
 ├── keys/                     tu wrzucasz aes256.key (nie commitowany)
-├── scripts/                  buildery i skrypty działające na decku
-│   └── shims/                LD_PRELOAD / translation shims (C)
-├── tests/                    smoke test kontraktu modelu
+├── scripts/                  buildery (w tym build-rx3-toolkit.sh) i skrypty deckowe
+│   └── shims/                LD_PRELOAD shims + statyczny eng2rb (C)
+├── tests/                    testy kontraktu modelu, rx3-toolkit i eng2rb
 └── tools/                    rx3dec, patch-rbp, build-directfb</pre>
 
     <div class="warn">

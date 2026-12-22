@@ -23,11 +23,13 @@ export DUALBOOT_MODEL
 if [ "$DUALBOOT_MODEL" = "xz" ]; then
     CHROOT_DIR="${CHROOT_DIR:-/data/xz-run}"
     RBP_SRC="/data/rbp-audio-xz"
-    [ -e "$RBP_SRC" ] || RBP_SRC="/data/rbp-audio"
 else
     CHROOT_DIR="${CHROOT_DIR:-/data/rbx3-run}"
     RBP_SRC="/data/rbp-audio-rx3"
-    [ -e "$RBP_SRC" ] || RBP_SRC="/data/rbp-audio"
+fi
+if [ ! -e "$RBP_SRC" ]; then
+    echo "ERROR: missing model-specific binary $RBP_SRC (refusing to run foreign /data/rbp-audio inside $CHROOT_DIR)" >&2
+    exit 1
 fi
 export CHROOT_DIR
 
@@ -109,7 +111,12 @@ if [ -z "$DFB_SYS_DIR" ]; then
     fi
     mkdir -p "$DFB_SYS_DIR"
 fi
-cp /data/libdirectfb_fbdev-rot16.so "$DFB_SYS_DIR/libdirectfb_fbdev.so"
+DFB_SRC="/data/libdirectfb_fbdev-rot16-$DUALBOOT_MODEL.so"
+if [ ! -e "$DFB_SRC" ]; then
+    echo "WARN: $DFB_SRC missing; falling back to /data/libdirectfb_fbdev-rot16.so" >&2
+    DFB_SRC="/data/libdirectfb_fbdev-rot16.so"
+fi
+cp "$DFB_SRC" "$DFB_SYS_DIR/libdirectfb_fbdev.so"
 chmod 755 "$DFB_SYS_DIR/libdirectfb_fbdev.so"
 
 # 5. Clean stale IPC and logs

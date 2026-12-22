@@ -193,24 +193,47 @@ if [ -d "$RKB" ]; then
     if [ -f "$RKB/assets/usb-watch.sh" ] && ! grep -q 'dualboot_ejected' "$RKB/assets/usb-watch.sh" 2>/dev/null; then
         warn "STARY usb-watch.sh wykryty w $RKB/assets — brak obslugi dual-slot USB/SD i bezpiecznego Eject!"
     fi
+    if [ -f "$RKB/assets/usb-watch.sh" ] && ! grep -q 'is_sd_card' "$RKB/assets/usb-watch.sh" 2>/dev/null; then
+        warn "STARY usb-watch.sh wykryty w $RKB/assets — brak obslugi karty SD/SDHC/SDXC Prime 4!"
+    fi
     if [ -f "$RKB/launch.sh" ] && ! grep -q 'powerbtn' "$RKB/launch.sh" 2>/dev/null; then
         warn "STARY launch.sh wykryty w $RKB — brak startu przycisku zasilania powerbtn!"
+    fi
+    if [ -f "$RKB/assets/eng2rb" ]; then
+        log "OK eng2rb obecny w $RKB/assets (waveformy 150 Hz 3-band + playlisty/foldery Engine m.db)"
+    else
+        warn "BRAK $RKB/assets/eng2rb — zwykle USB Rekordbox zadzialaja normalnie, ale brak auto-analizy i importu playlist Engine DJ! Przebuduj przez ./install.sh."
+    fi
+    if [ -f "$RKB/assets/rx3toolkit.so" ]; then
+        log "OK rx3toolkit.so obecny w $RKB/assets (Tratosca/rx3-toolkit — TYLKO XDJ-RX3, pomijany na XDJ-XZ; wylacznik: /data/rx3-toolkit.off)"
+    else
+        log "INFO rx3toolkit.so brak w $RKB/assets — XDJ-RX3 uruchomi sie w trybie stock (opcjonalnie przebuduj z clang+lld)"
     fi
 fi
 
 if [ -x "$RX3/lib/ld-linux.so.3" ]; then
     log "XDJ-RX3 chroot gotowy: $RX3"
+    [ -f "$RKB/assets/rbp-audio-rx3" ] || warn "BRAK $RKB/assets/rbp-audio-rx3 dla obecnego chroota XDJ-RX3! Przebuduj z --target=all."
+    [ -f "$RKB/assets/libdirectfb_fbdev-rot16-rx3.so" ] || warn "BRAK $RKB/assets/libdirectfb_fbdev-rot16-rx3.so dla obecnego chroota XDJ-RX3! Przebuduj z --target=all."
 else
     warn "XDJ-RX3 chroot niekompletny: brak wykonywalnego $RX3/lib/ld-linux.so.3"
 fi
 if [ -x "$XZ/lib/ld-linux.so.3" ]; then
     log "XDJ-XZ chroot gotowy: $XZ"
+    [ -f "$RKB/assets/rbp-audio-xz" ] || warn "BRAK $RKB/assets/rbp-audio-xz dla obecnego chroota XDJ-XZ! Przebuduj z --target=all."
+    [ -f "$RKB/assets/libdirectfb_fbdev-rot16-xz.so" ] || warn "BRAK $RKB/assets/libdirectfb_fbdev-rot16-xz.so dla obecnego chroota XDJ-XZ! Przebuduj z --target=all."
 else
     warn "XDJ-XZ chroot niekompletny: brak wykonywalnego $XZ/lib/ld-linux.so.3"
 fi
 
-if command -v readelf >/dev/null 2>&1 && [ -f "$RKB/assets/libdirectfb_fbdev-rot16.so" ]; then
-    log "DirectFB NEEDED (generic): $(readelf -d "$RKB/assets/libdirectfb_fbdev-rot16.so" 2>/dev/null | awk '/NEEDED/ && /directfb|direct|fusion/ {print $NF}' | tr '\n' ' ')"
+if command -v readelf >/dev/null 2>&1; then
+    for dfb_lbl in "generic:libdirectfb_fbdev-rot16.so" "rx3:libdirectfb_fbdev-rot16-rx3.so" "xz:libdirectfb_fbdev-rot16-xz.so"; do
+        _lbl="${dfb_lbl%%:*}"
+        _fn="${dfb_lbl#*:}"
+        if [ -f "$RKB/assets/$_fn" ]; then
+            log "DirectFB NEEDED ($_lbl): $(readelf -d "$RKB/assets/$_fn" 2>/dev/null | awk '/NEEDED/ && /directfb|direct|fusion/ {print $NF}' | tr '\n' ' ')"
+        fi
+    done
 fi
 
 if command -v nm >/dev/null 2>&1 && [ -d "$RKB/assets" ]; then
@@ -289,6 +312,56 @@ EngineX / XDJ-RX3 / XDJ-XZ. Wybierz model i potwierdz.
 Uwaga: wiersz "Dual OS Switch" w Web Console (:8080) nalezy do rdzenia
 EngineX i nie wyswietla nazw modeli. Liste modeli masz w Control Center,
 panelu Mod Hub oraz w ekranie wyboru przy starcie.
+
+Nowe funkcje (eng2rb zero-write shadow + karta SD):
+  - ZERO zapisow na pendrive / karte SD / dysk SATA! Wszystko dziala
+    w lokalnym shadow-overlay (/tmp lub /data na konsoli; dziala nawet
+    z przelacznikiem LOCK na karcie SD).
+  - Auto-analiza nieprzeanalizowanych plikow (WAV/AIFF/FLAC/MP3/M4A) w tle:
+    duzy waveform 150 Hz (PWV3/PWV5/PWV7), beatgrid (PQTZ) i playlista
+    "DualBootDenonEngine Analyzed".
+  - Playlisty, zagniezdzone foldery, hot cue i loopy z Engine DJ
+    (Engine Library/Database2/m.db czytane wylacznie READ-ONLY).
+  - Obie biblioteki (Rekordbox + Engine DJ) na jednym nosniku:
+    automatycznie laczone BEZ zadnych markerow i BEZ podmieniania plikow!
+    Oryginalne playlisty Rekordbox zostaja na korzeniu (z oryginalnymi
+    ANLZ z pendrive'a), a playlisty Engine DJ pojawiaja sie rownolegle
+    w folderze "Engine DJ".
+  - Wylaczenie auto-analizy na konkretnym nosniku: utworz pusty plik
+      DUALBOOTDENONENGINE-WAVE-OFF   (lub ENGINEX-RB-OFF)
+  - Karta SD/SDHC/SDXC Prime 4 dziala w obu trybach (XDJ-RX3 i XDJ-XZ).
+    Bezpieczne odmontowanie karty SD: sh /data/usb-watch.sh eject sd
+
+Mod Tratosca/rx3-toolkit (TYLKO XDJ-RX3 — NIGDY nie laduje sie na XDJ-XZ):
+  - Jesli podczas ./install.sh zbudowano rx3toolkit.so (wymaga clang + lld),
+    launch.sh automatycznie laduje go WYLACZNIE w trybie XDJ-RX3 PO shimach
+    Prime 4 (fbshim.so:audioshim.so:knobshim.so:rx3toolkit.so).
+  - Folder RX3_STEMS/ oraz RX3_RUNTIME/ na pendrive/SD jest automatycznie
+    zachowany i widoczny w trybie zero-write shadow overlay.
+  - Wewnetrzny zapisywalny katalog na konsoli: /data/rx3-toolkit
+    (USB/SD pozostaja nietkniete — zero zapisow na nosnik).
+  - Bezpieczenstwo na imprezie (auto-fallback): jesli rbp z rx3toolkit.so
+    wyjdzie bledem w pierwszych 8s, launch.sh zapisuje log
+    /data/rbp-p-rx3toolkit-crash.log i automatycznie uruchamia stockowy XDJ-RX3.
+  - Reczne wylaczenie bez przeinstalowywania:
+      touch /data/rx3-toolkit.off
+    lub DUALBOOT_RX3_TOOLKIT=0 w /data/enginex/rkb/profile.
+    Ponowne wlaczenie: rm -f /data/rx3-toolkit.off
+
+Przyciski ekranowe HUD (OBIE konsole: XDJ-RX3 i XDJ-XZ):
+  - Pasek w prawym gornym rogu ekranu:
+      * USB1/SD1 oraz USB2/SD2 — bezpieczne odmontowanie (2x klik w ciagu 4s;
+        klikniecie poza przyciskiem anuluje).
+      * INT (klodka) — dysk wewnetrzny SATA Prime 4; podwojnie zablokowany
+        przed odmontowaniem (zarowno w GUI, jak i w usb-watch.sh).
+      * SET (trybik) — otwiera menu UTILITY/Ustawienia na XDJ-RX3 i XDJ-XZ
+        (bez koniecznosci pamietania skrotu na obudowie).
+      * + (rozwijany pasek sekcji) — szybki dostep do przyciskow XDJ-RX3/XZ
+        bez dedykowanego klawisza na Prime 4: SRC (SOURCE), INFO, TAG (Tag List),
+        LNK (LINK), RB (Rekordbox MIDI) oraz MIC (klik poza menu zamyka).
+  - Konfiguracja w /data/enginex/rkb/profile:
+      DUALBOOT_HUD=1                    (0 = ukryj pasek)
+      DUALBOOT_HUD_POS=top-right        (top-right | top-left | bottom-right)
 TXT
 
 log "DOWGRANIA ready: $OUT"

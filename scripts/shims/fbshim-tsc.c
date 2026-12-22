@@ -47,6 +47,7 @@
 #include <stdint.h>
 #include <poll.h>
 #include "glibc213_compat.h"
+#include "dualboot_hud.h"
 
 #ifndef FBIOGET_VSCREENINFO
 #define FBIOGET_VSCREENINFO 0x4600
@@ -593,7 +594,7 @@ static int open_touch_evdev(void)
     return real_open(g_evdev_path, O_RDWR);
 }
 
-static void transform(int rx, int ry, int *lx, int *ly)
+static void transform_ex(int rx, int ry, int *lx, int *ly, int *sx_out, int *sy_out)
 {
     int span_x = (g_xmax > g_xmin) ? (g_xmax - g_xmin + 1) : DEFAULT_MAX;
     int span_y = (g_ymax > g_ymin) ? (g_ymax - g_ymin + 1) : DEFAULT_MAX;
@@ -687,6 +688,122 @@ static void transform(int rx, int ry, int *lx, int *ly)
 
     *lx = out_x;
     *ly = out_y;
+    if (sx_out) *sx_out = screen_x;
+    if (sy_out) *sy_out = screen_y;
+}
+
+static void hud_write_req(const char *path, const char *payload)
+{
+    int fd = real_openat(AT_FDCWD, path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        (void)real_write(fd, payload, strlen(payload));
+        real_close(fd);
+    }
+}
+
+/* Returns 1 if touch-down at logical (sx, sy) hit an on-screen HUD button and
+ * must be swallowed before reaching rbp. Works on both XDJ-RX3 and XDJ-XZ. */
+static int hud_handle_touch_down(int sx, int sy)
+{
+    DualBootHudState st;
+    DualBootHudBtn btns[DB_HUD_MAX_BTNS];
+    unsigned long long now = db_hud_now_ms();
+
+    db_hud_read_state(&st, now);
+    if (!st.enabled)
+        return 0;
+
+    int n = db_hud_compute_layout(g_log_w, g_log_h, &st, btns, DB_HUD_MAX_BTNS);
+    int hit = db_hud_hit_test(sx, sy, btns, n);
+
+    if (hit == DB_HUD_BTN_NONE) {
+        /* Any tap outside cancels a pending 2-tap eject confirmation or closes the drawer */
+        if (st.armed_slot != 0 || st.drawer_open) {
+            st.armed_slot = 0;
+            st.armed_until_ms = 0;
+            st.drawer_open = 0;
+            db_hud_write_ui_state(&st);
+            tlog("hud: outside tap cleared armed eject / closed drawer\n");
+        }
+        return 0;
+    }
+
+    if (hit == DB_HUD_BTN_DRAWER) {
+        st.drawer_open = st.drawer_open ? 0 : 1;
+        st.armed_slot = 0;
+        st.armed_until_ms = 0;
+        db_hud_write_ui_state(&st);
+        tlog("hud: drawer %s (model=%s)\n",
+             st.drawer_open ? "opened" : "closed", g_is_xz ? "xz" : "rx3");
+        return 1;
+    }
+
+    if (hit == DB_HUD_BTN_SETTINGS) {
+        hud_write_req(DB_HUD_MENU_REQ_PATH, "open\n");
+        st.drawer_open = 0;
+        st.armed_slot = 0;
+        st.armed_until_ms = 0;
+        st.menu_flash = 1;
+        st.menu_until_ms = now + DB_HUD_FLASH_MS;
+        db_hud_write_ui_state(&st);
+        tlog("hud: settings button tapped (%d,%d) model=%s -> %s\n",
+             sx, sy, g_is_xz ? "xz" : "rx3", DB_HUD_MENU_REQ_PATH);
+        return 1;
+    }
+
+    if (hit >= DB_HUD_BTN_SOURCE && hit <= DB_HUD_BTN_MIC) {
+        const char *cmd = NULL;
+        switch (hit) {
+        case DB_HUD_BTN_SOURCE:    cmd = "source\n"; break;
+        case DB_HUD_BTN_INFO:      cmd = "info\n"; break;
+        case DB_HUD_BTN_TAGLIST:   cmd = "taglist\n"; break;
+        case DB_HUD_BTN_LINK:      cmd = "link\n"; break;
+        case DB_HUD_BTN_REKORDBOX: cmd = "rekordbox\n"; break;
+        case DB_HUD_BTN_MIC:       cmd = "mic\n"; break;
+        default: break;
+        }
+        if (cmd) {
+            hud_write_req(DB_HUD_CMD_REQ_PATH, cmd);
+            tlog("hud: section command %s (model=%s)\n",
+                 cmd, g_is_xz ? "xz" : "rx3");
+        }
+        st.drawer_open = 0;
+        st.armed_slot = 0;
+        st.armed_until_ms = 0;
+        db_hud_write_ui_state(&st);
+        return 1;
+    }
+
+    if (hit == DB_HUD_BTN_SLOT1 || hit == DB_HUD_BTN_SLOT2) {
+        int slot = (hit == DB_HUD_BTN_SLOT2) ? 2 : 1;
+        int is_internal = (slot == 2) ? st.slot2_internal : st.slot1_internal;
+        if (is_internal) {
+            /* Double-lock: never request eject of Prime 4 internal SATA drive */
+            st.armed_slot = 0;
+            st.armed_until_ms = 0;
+            st.locked_slot = slot;
+            st.locked_until_ms = now + DB_HUD_FLASH_MS;
+            db_hud_write_ui_state(&st);
+            tlog("hud: REFUSED eject of internal Engine Prime 4 drive on slot %d\n", slot);
+            return 1;
+        }
+        if (st.armed_slot == slot && st.armed_until_ms > now) {
+            hud_write_req(DB_HUD_EJECT_REQ_PATH, (slot == 2) ? "2\n" : "1\n");
+            st.armed_slot = 0;
+            st.armed_until_ms = 0;
+            db_hud_write_ui_state(&st);
+            tlog("hud: confirmed safe eject of removable slot %d\n", slot);
+        } else {
+            st.armed_slot = slot;
+            st.armed_until_ms = now + DB_HUD_ARM_MS;
+            st.locked_slot = 0;
+            st.locked_until_ms = 0;
+            db_hud_write_ui_state(&st);
+            tlog("hud: armed safe eject of removable slot %d (tap again within 4s)\n", slot);
+        }
+        return 1;
+    }
+    return 0;
 }
 
 static void push_touch(int flag, int x, int y)
@@ -730,6 +847,7 @@ static void *reader_thread(void *arg)
     int slot_x[MAX_MT_SLOTS];
     int slot_y[MAX_MT_SLOTS];
     int last_flag = 0, last_x = 0, last_y = 0;
+    int hud_swallow = 0;
     int diag_events = 0;
     int diag_errs = 0;
     (void)arg;
@@ -854,8 +972,25 @@ static void *reader_thread(void *arg)
                     cur_flag = 0;
                 }
 
-                int lx, ly;
-                transform(rx, ry, &lx, &ly);
+                int lx, ly, sx, sy;
+                transform_ex(rx, ry, &lx, &ly, &sx, &sy);
+                if (cur_flag && last_flag <= 0) {
+                    if (hud_handle_touch_down(sx, sy)) {
+                        hud_swallow = 1;
+                        last_flag = 1;
+                        last_x = lx;
+                        last_y = ly;
+                        break;
+                    }
+                    hud_swallow = 0;
+                }
+                if (hud_swallow) {
+                    if (!cur_flag) {
+                        hud_swallow = 0;
+                        last_flag = 0;
+                    }
+                    break;
+                }
                 if (cur_flag != last_flag || (cur_flag && (lx != last_x || ly != last_y))) {
                     if (cur_flag && last_flag <= 0) {
                         /* Touch down: emit 3 frames spaced by 6ms so TouchAdValueHysteresis

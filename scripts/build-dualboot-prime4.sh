@@ -483,8 +483,8 @@ fi
 # -----------------------------------------------------------------------------
 # 4. Compile ARM32 soft-float static tools & shims
 # -----------------------------------------------------------------------------
-log "Building static ARM32 helpers (seqinject2, udplog, powerbtn)..."
-make -s -C "$REPO_ROOT/scripts/shims" seqinject2 udplog powerbtn
+log "Building static ARM32 helpers (seqinject2, udplog, powerbtn, eng2rb)..."
+make -s -C "$REPO_ROOT/scripts/shims" seqinject2 udplog powerbtn eng2rb
 
 SHIMS_BUILT=0
 if [ -n "$SHIM_SYSROOT" ]; then
@@ -514,6 +514,22 @@ if [ -n "$SHIM_SYSROOT" ]; then
       exit 1
     fi
   done
+  # Verify every DT_NEEDED library of the built shims exists inside each present target rootfs
+  for r_pair in "rx3:$RX3_ROOTFS" "xz:$XZ_ROOTFS"; do
+    r_id="${r_pair%%:*}"
+    r_root="${r_pair#*:}"
+    [ -n "$r_root" ] && [ -d "$r_root/lib" ] || continue
+    for f in knobshim2.so audioshim.so fbshim-tsc.so gpioshim.so tscshim.so crashcatch.so; do
+      [ -f "$REPO_ROOT/scripts/shims/$f" ] || continue
+      for need in $(arm-linux-gnueabi-readelf -d "$REPO_ROOT/scripts/shims/$f" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p'); do
+        if [ ! -e "$r_root/lib/$need" ] && [ ! -e "$r_root/usr/lib/$need" ]; then
+          err "$f requires '$need', which is MISSING from $r_id rootfs ($r_root/lib or usr/lib)!"
+          exit 1
+        fi
+      done
+    done
+    log "Verified shim DT_NEEDED libraries exist in $r_id rootfs ($r_root)."
+  done
   SHIMS_BUILT=1
 else
   warn "Neither RX3 nor XZ rootfs found (set --rx3=PATH / --xz=PATH)."
@@ -533,61 +549,88 @@ else
 fi
 
 # -----------------------------------------------------------------------------
-# 5. Build patched DirectFB fbdev module (if DirectFB src + sysroot present)
+# 5. Build patched DirectFB fbdev module separately for each model sysroot
 # -----------------------------------------------------------------------------
-DFB_SO_OUT="$CACHE_DIR/libdirectfb_fbdev-rot16.so"
-if [ "$SKIP_DIRECTFB" -eq 0 ] && [ -n "$SHIM_SYSROOT" ]; then
-  rm -f "$DFB_SO_OUT" "$CACHE_DIR/libdirectfb_fbdev-rot16-rx3.so" "$CACHE_DIR/libdirectfb_fbdev-rot16-xz.so"
-  if [ -z "$DIRECTFB_SRC" ]; then
-    ensure_directfb_cache || true
-    if [ -f "$CACHE_DIR/directfb-1.4.0/autogen.sh" ]; then
-      DIRECTFB_SRC="$CACHE_DIR/directfb-1.4.0"
-    elif [ -f "$CACHE_DIR/directfb-1.4.16/autogen.sh" ]; then
-      DIRECTFB_SRC="$CACHE_DIR/directfb-1.4.16"
-    fi
-  fi
-  if [ -n "$DIRECTFB_SRC" ] && [ -d "$DIRECTFB_SRC" ]; then
-    DFB_PATCH="$REPO_ROOT/tools/build-directfb/directfb-1.4.0-fbdev.diff"
-    DFB_IS_140=1
-    if find "$DIRECTFB_SRC" -name '*.flux' -print -quit 2>/dev/null | grep -q .; then
-      err "DirectFB source $DIRECTFB_SRC contains .flux files (1.4.16), but only directfb-1.4.0-fbdev.diff includes primaryUpdateRegion/rotation fixes."
-      err "Remove .cache/directfb-1.4.16 and ensure .cache/directfb-1.4.0 (commit $DIRECTFB_COMMIT) is used."
-      exit 1
-    fi
-    if ! grep -q 'primaryUpdateRegion#' "$DFB_PATCH" 2>/dev/null || ! grep -q 'SetRegion#' "$DFB_PATCH" 2>/dev/null; then
-      err "Outdated DirectFB patch: $DFB_PATCH is missing primaryUpdateRegion# or SetRegion#!"
-      err "Update tools/build-directfb/directfb-1.4.0-fbdev.diff from the latest repository before building."
-      exit 1
-    fi
-    DFB_LOG="$CACHE_DIR/directfb-build.log"
-    log "Building patched DirectFB fbdev module from $DIRECTFB_SRC (patch: $(basename "$DFB_PATCH"), log: $DFB_LOG)..."
-    DFB_WORK="$CACHE_DIR/directfb-build"
-    rm -rf "$DFB_WORK"
-    cp -a "$DIRECTFB_SRC" "$DFB_WORK"
-    set +e
-    (
-      set -e
-      cd "$DFB_WORK"
-      patch -p1 --fuzz=0 < "$DFB_PATCH"
-      grep -q 'primaryUpdateRegion#' systems/fbdev/fbdev.c
-      grep -q 'SetRegion#' systems/fbdev/fbdev.c
+build_directfb_for_sysroot() {
+  local m_id="$1"
+  local m_root="$2"
+  local m_out="$3"
+  local dfb_log="$CACHE_DIR/directfb-build-$m_id.log"
+  local dfb_work="$CACHE_DIR/directfb-build-$m_id"
 
-      # Match Pioneer stock DFB_CORE_SYSTEM_ABI_VERSION (e.g. 9 for directfb-1.4-0 vs 10 in 1.4.16).
-      STOCK_DFB_SYS="$(ls "$SHIM_SYSROOT"/usr/lib/directfb-1.4-*/systems/libdirectfb_fbdev.so 2>/dev/null | head -n 1 || true)"
-      if [ -n "$STOCK_DFB_SYS" ] && [ -f "$STOCK_DFB_SYS" ]; then
-        STOCK_ABI="$(arm-linux-gnueabi-objdump -d "$STOCK_DFB_SYS" 2>/dev/null \
-          | grep -B 12 'direct_modules_register@plt' \
-          | awk '/mov[[:space:]]+r1,[[:space:]]*#[0-9]+/ { sub(/.*#/, "", $0); sub(/[^0-9].*/, "", $0); v=$0 } END { print v }')"
-        if [ -n "$STOCK_ABI" ] && [ "$STOCK_ABI" -gt 0 ] 2>/dev/null; then
-          sed -i -E "s|^#define[[:space:]]+DFB_CORE_SYSTEM_ABI_VERSION[[:space:]]+[0-9]+|#define DFB_CORE_SYSTEM_ABI_VERSION          $STOCK_ABI|" src/core/system.h
-          echo "[dualboot] Matched stock DFB_CORE_SYSTEM_ABI_VERSION=$STOCK_ABI (from $STOCK_DFB_SYS)"
-        fi
+  log "Building patched DirectFB fbdev module for $m_id against $m_root (patch: $(basename "$DFB_PATCH"), log: $dfb_log)..."
+  rm -rf "$dfb_work" "$m_out"
+  cp -a "$DIRECTFB_SRC" "$dfb_work"
+  set +e
+  (
+    set -e
+    cd "$dfb_work"
+    patch -p1 --fuzz=0 < "$DFB_PATCH"
+    grep -q 'primaryUpdateRegion#' systems/fbdev/fbdev.c
+    grep -q 'SetRegion#' systems/fbdev/fbdev.c
+
+    # Inject shared on-screen HUD overlay (USB/SD eject w/ internal-SATA lock + Settings button)
+    # for both XDJ-RX3 (1280x800) and XDJ-XZ (800x480) without touching diff hunk offsets.
+    if [ -f "$REPO_ROOT/scripts/shims/dualboot_hud.h" ]; then
+      cp -f "$REPO_ROOT/scripts/shims/dualboot_hud.h" systems/fbdev/dualboot_hud.h
+      python3 - <<'PYEOF'
+p = "systems/fbdev/fbdev.c"
+src = open(p, "r").read()
+inc = '#include "dualboot_hud.h"\n'
+if inc not in src:
+    anchor = "extern FBDev *dfb_fbdev;"
+    assert anchor in src, "missing anchor extern FBDev *dfb_fbdev"
+    src = src.replace(anchor, inc + anchor, 1)
+
+hud_call = "db_hud_draw( dst, fw, fh, fpitch, deg, land_w, land_h, off_x, off_y, out_w, out_h, sw, sh );"
+if hud_call not in src:
+    fs = src.find("fbdev_rotate_primary(")
+    assert fs >= 0, "missing fbdev_rotate_primary"
+    fe = src.find("\nFBDev *dfb_fbdev", fs)
+    assert fe > fs, "missing end of fbdev_rotate_primary"
+    body = src[fs:fe]
+    # Fast-path deg==0 1:1 return and deg==0 scaled return
+    body = body.replace(
+        "          return;\n     }\n\n     if (sw != c_sw",
+        "          " + hud_call + "\n          return;\n     }\n\n     if (sw != c_sw",
+        1,
+    )
+    body = body.replace(
+        "          return;\n     }\n\n     for (dy = 0; dy < out_h; dy++) {",
+        "          " + hud_call + "\n          return;\n     }\n\n     for (dy = 0; dy < out_h; dy++) {",
+        1,
+    )
+    end_idx = body.rfind("\n}")
+    assert end_idx > 0, "missing closing brace of fbdev_rotate_primary"
+    body = body[:end_idx] + "\n     " + hud_call + body[end_idx:]
+    assert body.count(hud_call) == 3, f"expected 3 HUD draw hooks, got {body.count(hud_call)}"
+    src = src[:fs] + body + src[fe:]
+
+open(p, "w").write(src)
+print("[dualboot] Injected dualboot_hud.h overlay (3 draw exits in fbdev_rotate_primary)")
+PYEOF
+    fi
+
+    # Match Pioneer stock DFB_CORE_SYSTEM_ABI_VERSION from THIS model's own rootfs
+    STOCK_DFB_SYS="$(ls "$m_root"/usr/lib/directfb-1.4-*/systems/libdirectfb_fbdev.so 2>/dev/null | head -n 1 || true)"
+    if [ -n "$STOCK_DFB_SYS" ] && [ -f "$STOCK_DFB_SYS" ]; then
+      STOCK_ABI="$(arm-linux-gnueabi-objdump -d "$STOCK_DFB_SYS" 2>/dev/null \
+        | grep -B 12 'direct_modules_register@plt' \
+        | awk '/mov[[:space:]]+r1,[[:space:]]*#[0-9]+/ { sub(/.*#/, "", $0); sub(/[^0-9].*/, "", $0); v=$0 } END { print v }')"
+      if [ -n "$STOCK_ABI" ] && [ "$STOCK_ABI" -gt 0 ] 2>/dev/null; then
+        sed -i -E "s|^#define[[:space:]]+DFB_CORE_SYSTEM_ABI_VERSION[[:space:]]+[0-9]+|#define DFB_CORE_SYSTEM_ABI_VERSION          $STOCK_ABI|" src/core/system.h
+        echo "[dualboot] [$m_id] Matched stock DFB_CORE_SYSTEM_ABI_VERSION=$STOCK_ABI (from $STOCK_DFB_SYS)"
+      else
+        echo "[dualboot] [$m_id] WARN: could not extract DFB_CORE_SYSTEM_ABI_VERSION from $STOCK_DFB_SYS"
       fi
+    else
+      echo "[dualboot] [$m_id] WARN: no stock libdirectfb_fbdev.so found under $m_root/usr/lib/directfb-1.4-*/systems/"
+    fi
 
-      # Add automatic post-system_initialize trace logging to /tmp/dfbdig.log.
-      # Leave enabled while bringing up new hardware; disable later with DFB_TRACE=0.
-      if [ "${DFB_TRACE:-1}" != "0" ]; then
-        python3 - <<'PYEOF'
+    # Add automatic post-system_initialize trace logging to /tmp/dfbdig.log.
+    # Leave enabled while bringing up new hardware; disable later with DFB_TRACE=0.
+    if [ "${DFB_TRACE:-1}" != "0" ]; then
+      python3 - <<'PYEOF'
 import os, re
 
 def inject_after_decls(src, func_name, stmt):
@@ -596,7 +639,6 @@ def inject_after_decls(src, func_name, stmt):
     if not m:
         return src, False
     start = m.end()
-    # Skip leading variable declarations up to the first blank line inside the function body
     chunk = src[start:start + 1500]
     if stmt in chunk[:400]:
         return src, False
@@ -617,7 +659,6 @@ fbdev_c = "systems/fbdev/fbdev.c"
 if os.path.isfile(fbdev_c):
     with open(fbdev_c, "r") as f:
         s = f.read()
-    # Ensure system_initialize milestones are logged
     for marker, msg in [
         ('shared->orig_cmap_memory = SHMALLOC', 'step: orig_cmap SHMALLOC'),
         ('dfb_surface_pool_initialize( core, &fbdevSurfacePoolFuncs', 'step: surface_pool_init'),
@@ -629,7 +670,6 @@ if os.path.isfile(fbdev_c):
     if 'system_initialize: ERROR ret=' not in s:
         s = s.replace('error:\n     if (shared) {',
                       'error:\n     { FILE *_f = fopen("/tmp/dfbdig.log","a"); if (_f) { fprintf(_f, "system_initialize: ERROR ret=%d\\n", (int)ret); fclose(_f); } }\n     if (shared) {', 1)
-    # Post-system_initialize callbacks
     for fn, msg, lim in [
         ('system_get_info',   'trace: system_get_info', 2),
         ('system_join',       'trace: system_join', 2),
@@ -661,12 +701,12 @@ if os.path.isfile(pool_c):
     with open(pool_c, "w") as f:
         f.write(p)
 PYEOF
-        echo "[dualboot] Added post-system_initialize DirectFB trace hooks -> /tmp/dfbdig.log (DFB_TRACE=1)"
-      fi
+      echo "[dualboot] [$m_id] Added post-system_initialize DirectFB trace hooks -> /tmp/dfbdig.log (DFB_TRACE=1)"
+    fi
 
-      # Provide glibc 2.13 compat_shim.c expected by systems/fbdev/Makefile.am
-      if [ ! -f systems/fbdev/compat_shim.c ]; then
-        cat > systems/fbdev/compat_shim.c <<'CEOF'
+    # Provide glibc 2.13 compat_shim.c expected by systems/fbdev/Makefile.am
+    if [ ! -f systems/fbdev/compat_shim.c ]; then
+      cat > systems/fbdev/compat_shim.c <<'CEOF'
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -762,79 +802,79 @@ int fcntl(int fd, int cmd, ...)
 #endif
 }
 CEOF
-      fi
-
-      export PATH="$CACHE_DIR/bin:$PATH"
-      export CC=arm-linux-gnueabi-gcc
-      export CFLAGS="-O2 -march=armv5t -mfloat-abi=soft -fno-stack-protector -U_TIME_BITS -U_FILE_OFFSET_BITS -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-implicit-int -Wno-deprecated-declarations -Wno-unused-result -Wno-format -Wno-format-truncation -Wno-stringop-overflow -Wno-discarded-qualifiers --sysroot=$SHIM_SYSROOT"
-      export LDFLAGS="-L$SHIM_SYSROOT/lib -L$SHIM_SYSROOT/usr/lib --sysroot=$SHIM_SYSROOT -Wl,-rpath-link,$SHIM_SYSROOT/lib:$SHIM_SYSROOT/usr/lib"
-
-      # DirectFB's autogen.sh uses the deprecated `libtoolize --automake`
-      # and some libtool versions install no ltmain.sh at all, which makes
-      # automake fail with "required file './ltmain.sh' not found". Run the
-      # autotools steps here and fall back to the ltmain.sh shipped in this
-      # repository, so the build does not depend on the host's libtoolize.
-      aclocal -I m4
-      libtoolize --copy --force >/dev/null 2>&1 || true
-      if [ ! -s ltmain.sh ]; then
-        log "libtoolize produced no usable ltmain.sh; using bundled copy"
-        # cp -f cannot write through a dangling symlink; remove it first.
-        rm -f ltmain.sh
-        cp -f "$REPO_ROOT/tools/build-directfb/ltmain.sh" ltmain.sh
-      fi
-      [ -s ltmain.sh ] || { err "cannot provide ltmain.sh"; exit 1; }
-      autoconf
-      if autoheader --version >/dev/null 2>&1; then
-        autoheader
-      fi
-      automake -Wno-portability --add-missing --copy
-
-      ./configure --enable-maintainer-mode \
-        --host=arm-linux-gnueabi \
-        --prefix=/usr \
-        --disable-x11 --disable-sdl --disable-vnc --disable-avifile \
-        --disable-video4linux --disable-video4linux2 \
-        --disable-freetype --disable-png --disable-jpeg --disable-gif \
-        --disable-armasm \
-        --with-gfxdrivers=none --with-inputdrivers=none \
-        --disable-osx --disable-devmem
-      make -j"$(nproc)" -C include
-      make -j"$(nproc)" -C lib/direct
-      make -j"$(nproc)" -C lib/fusion
-      make -j"$(nproc)" -C src
-      make -j"$(nproc)" -C systems/fbdev libdirectfb_fbdev.la
-      if [ -e "$SHIM_SYSROOT/usr/lib/libdirectfb-1.4.so.0" ]; then
-        for s in libdirect-1.4.so.6 libfusion-1.4.so.6 libdirectfb-1.4.so.6; do
-          patchelf --replace-needed "$s" "${s%.6}.0" systems/fbdev/.libs/libdirectfb_fbdev.so 2>/dev/null || true
-        done
-      fi
-      cp systems/fbdev/.libs/libdirectfb_fbdev.so "$DFB_SO_OUT"
-    ) >"$DFB_LOG" 2>&1
-    DFB_RC=$?
-    set -e
-    if [ "$DFB_RC" -ne 0 ]; then
-      err "DirectFB build failed (log: $DFB_LOG)."
-      grep -E 'error:|Error [0-9]|FAILED|cannot find|No such file' "$DFB_LOG" | tail -n 15 >&2 || true
-      echo "--- last 15 log lines ---" >&2
-      tail -n 15 "$DFB_LOG" >&2
-      exit 1
     fi
-    BAD_DFB_GLIBC=$(arm-linux-gnueabi-objdump -T "$DFB_SO_OUT" 2>/dev/null \
-      | grep -oE 'GLIBC_[0-9]+\.[0-9]+' \
-      | awk -F_ '{split($2,v,"."); if (v[1]+0>2 || (v[1]+0==2 && v[2]+0>7)) print}' | sort -u || true)
-    if [ -n "$BAD_DFB_GLIBC" ]; then
-      err "$DFB_SO_OUT references unsupported GLIBC > 2.7 symbols: $BAD_DFB_GLIBC"
-      arm-linux-gnueabi-objdump -T "$DFB_SO_OUT" 2>/dev/null \
-        | grep -E 'GLIBC_2\.(8|9|[1-9][0-9])' >&2 || true
-      exit 1
+
+    export PATH="$CACHE_DIR/bin:$PATH"
+    export CC=arm-linux-gnueabi-gcc
+    export CFLAGS="-O2 -march=armv5t -mfloat-abi=soft -fno-stack-protector -U_TIME_BITS -U_FILE_OFFSET_BITS -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-implicit-function-declaration -Wno-implicit-int -Wno-deprecated-declarations -Wno-unused-result -Wno-format -Wno-format-truncation -Wno-stringop-overflow -Wno-discarded-qualifiers --sysroot=$m_root"
+    export LDFLAGS="-L$m_root/lib -L$m_root/usr/lib --sysroot=$m_root -Wl,-rpath-link,$m_root/lib:$m_root/usr/lib"
+
+    aclocal -I m4
+    libtoolize --copy --force >/dev/null 2>&1 || true
+    if [ ! -s ltmain.sh ]; then
+      log "libtoolize produced no usable ltmain.sh; using bundled copy"
+      rm -f ltmain.sh
+      cp -f "$REPO_ROOT/tools/build-directfb/ltmain.sh" ltmain.sh
     fi
-    BAD_DFB_SYM=$(arm-linux-gnueabi-nm -u -D "$DFB_SO_OUT" 2>/dev/null \
-      | grep -E '__isoc23_|_time64|__clock_.*64|__gettimeofday64|__nanosleep64|__select64|__pselect64|__ppoll64|__time64' || true)
-    if [ -n "$BAD_DFB_SYM" ]; then
-      err "$DFB_SO_OUT references unsupported glibc 2.34+/2.38+/time64 symbols: $BAD_DFB_SYM"
-      exit 1
+    [ -s ltmain.sh ] || { err "cannot provide ltmain.sh"; exit 1; }
+    autoconf
+    if autoheader --version >/dev/null 2>&1; then
+      autoheader
     fi
-    if ! python3 - "$DFB_SO_OUT" <<'PY'
+    automake -Wno-portability --add-missing --copy
+
+    ./configure --enable-maintainer-mode \
+      --host=arm-linux-gnueabi \
+      --prefix=/usr \
+      --disable-x11 --disable-sdl --disable-vnc --disable-avifile \
+      --disable-video4linux --disable-video4linux2 \
+      --disable-freetype --disable-png --disable-jpeg --disable-gif \
+      --disable-armasm \
+      --with-gfxdrivers=none --with-inputdrivers=none \
+      --disable-osx --disable-devmem
+    make -j"$(nproc)" -C include
+    make -j"$(nproc)" -C lib/direct
+    make -j"$(nproc)" -C lib/fusion
+    make -j"$(nproc)" -C src
+    make -j"$(nproc)" -C systems/fbdev libdirectfb_fbdev.la
+    if [ -e "$m_root/usr/lib/libdirectfb-1.4.so.0" ] && [ ! -e "$m_root/usr/lib/libdirectfb-1.4.so.6" ]; then
+      for s in libdirect-1.4.so.6 libfusion-1.4.so.6 libdirectfb-1.4.so.6; do
+        patchelf --replace-needed "$s" "${s%.6}.0" systems/fbdev/.libs/libdirectfb_fbdev.so 2>/dev/null || true
+      done
+    elif [ -e "$m_root/usr/lib/libdirectfb-1.4.so.6" ] && [ ! -e "$m_root/usr/lib/libdirectfb-1.4.so.0" ]; then
+      for s in libdirect-1.4.so.0 libfusion-1.4.so.0 libdirectfb-1.4.so.0; do
+        patchelf --replace-needed "$s" "${s%.0}.6" systems/fbdev/.libs/libdirectfb_fbdev.so 2>/dev/null || true
+      done
+    fi
+    cp systems/fbdev/.libs/libdirectfb_fbdev.so "$m_out"
+  ) >"$dfb_log" 2>&1
+  local dfb_rc=$?
+  set -e
+  if [ "$dfb_rc" -ne 0 ]; then
+    err "DirectFB build for $m_id failed (log: $dfb_log)."
+    grep -E 'error:|Error [0-9]|FAILED|cannot find|No such file' "$dfb_log" | tail -n 15 >&2 || true
+    echo "--- last 15 log lines ---" >&2
+    tail -n 15 "$dfb_log" >&2
+    exit 1
+  fi
+  local bad_glibc
+  bad_glibc=$(arm-linux-gnueabi-objdump -T "$m_out" 2>/dev/null \
+    | grep -oE 'GLIBC_[0-9]+\.[0-9]+' \
+    | awk -F_ '{split($2,v,"."); if (v[1]+0>2 || (v[1]+0==2 && v[2]+0>7)) print}' | sort -u || true)
+  if [ -n "$bad_glibc" ]; then
+    err "$m_out references unsupported GLIBC > 2.7 symbols: $bad_glibc"
+    arm-linux-gnueabi-objdump -T "$m_out" 2>/dev/null \
+      | grep -E 'GLIBC_2\.(8|9|[1-9][0-9])' >&2 || true
+    exit 1
+  fi
+  local bad_sym
+  bad_sym=$(arm-linux-gnueabi-nm -u -D "$m_out" 2>/dev/null \
+    | grep -E '__isoc23_|_time64|__clock_.*64|__gettimeofday64|__nanosleep64|__select64|__pselect64|__ppoll64|__time64' || true)
+  if [ -n "$bad_sym" ]; then
+    err "$m_out references unsupported glibc 2.34+/2.38+/time64 symbols: $bad_sym"
+    exit 1
+  fi
+  if ! python3 - "$m_out" <<'PY'
 import sys
 data = open(sys.argv[1], "rb").read()
 missing = [s for s in (b"SetRegion#", b"primaryUpdateRegion#") if s not in data]
@@ -842,29 +882,59 @@ if missing:
     print("Missing markers: " + ", ".join(m.decode() for m in missing), file=sys.stderr)
     sys.exit(1)
 PY
-    then
-      err "$DFB_SO_OUT was built without SetRegion#/primaryUpdateRegion#!"
+  then
+    err "$m_out was built without SetRegion#/primaryUpdateRegion#!"
+    exit 1
+  fi
+  local needed_list
+  needed_list="$(arm-linux-gnueabi-readelf -d "$m_out" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p' | tr '\n' ' ')"
+  for need in $needed_list; do
+    if [ ! -e "$m_root/lib/$need" ] && [ ! -e "$m_root/usr/lib/$need" ]; then
+      err "DirectFB module $m_out requires '$need', which is MISSING from $m_id rootfs ($m_root/lib or usr/lib)!"
       exit 1
     fi
-    log "Built DirectFB module: $DFB_SO_OUT (GLIBC <= 2.7, no __isoc23_/time64, SetRegion# & primaryUpdateRegion# verified)"
-    # Produce per-model SONAME-patched copies when RX3/XZ sysroots use .so.0 vs .so.6
+  done
+  local abi_note
+  abi_note="$(grep 'Matched stock DFB_CORE_SYSTEM_ABI_VERSION' "$dfb_log" | tail -n 1 || true)"
+  log "Built DirectFB for $m_id: $m_out (${abi_note:-ABI=default}; NEEDED: $needed_list)"
+}
+
+DFB_SO_OUT="$CACHE_DIR/libdirectfb_fbdev-rot16.so"
+if [ "$SKIP_DIRECTFB" -eq 0 ] && [ -n "$SHIM_SYSROOT" ]; then
+  rm -f "$DFB_SO_OUT" "$CACHE_DIR/libdirectfb_fbdev-rot16-rx3.so" "$CACHE_DIR/libdirectfb_fbdev-rot16-xz.so"
+  if [ -z "$DIRECTFB_SRC" ]; then
+    ensure_directfb_cache || true
+    if [ -f "$CACHE_DIR/directfb-1.4.0/autogen.sh" ]; then
+      DIRECTFB_SRC="$CACHE_DIR/directfb-1.4.0"
+    elif [ -f "$CACHE_DIR/directfb-1.4.16/autogen.sh" ]; then
+      DIRECTFB_SRC="$CACHE_DIR/directfb-1.4.16"
+    fi
+  fi
+  if [ -n "$DIRECTFB_SRC" ] && [ -d "$DIRECTFB_SRC" ]; then
+    DFB_PATCH="$REPO_ROOT/tools/build-directfb/directfb-1.4.0-fbdev.diff"
+    DFB_IS_140=1
+    if find "$DIRECTFB_SRC" -name '*.flux' -print -quit 2>/dev/null | grep -q .; then
+      err "DirectFB source $DIRECTFB_SRC contains .flux files (1.4.16), but only directfb-1.4.0-fbdev.diff includes primaryUpdateRegion/rotation fixes."
+      err "Remove .cache/directfb-1.4.16 and ensure .cache/directfb-1.4.0 (commit $DIRECTFB_COMMIT) is used."
+      exit 1
+    fi
+    if ! grep -q 'primaryUpdateRegion#' "$DFB_PATCH" 2>/dev/null || ! grep -q 'SetRegion#' "$DFB_PATCH" 2>/dev/null; then
+      err "Outdated DirectFB patch: $DFB_PATCH is missing primaryUpdateRegion# or SetRegion#!"
+      err "Update tools/build-directfb/directfb-1.4.0-fbdev.diff from the latest repository before building."
+      exit 1
+    fi
     for pair in "rx3:$RX3_ROOTFS" "xz:$XZ_ROOTFS"; do
       m_id="${pair%%:*}"
       m_root="${pair#*:}"
-      [ -n "$m_root" ] && [ -d "$m_root/usr/lib" ] || continue
-      m_out="$CACHE_DIR/libdirectfb_fbdev-rot16-$m_id.so"
-      cp -f "$DFB_SO_OUT" "$m_out"
-      if [ -e "$m_root/usr/lib/libdirectfb-1.4.so.0" ] && [ ! -e "$m_root/usr/lib/libdirectfb-1.4.so.6" ]; then
-        for s in libdirect-1.4.so.6 libfusion-1.4.so.6 libdirectfb-1.4.so.6; do
-          patchelf --replace-needed "$s" "${s%.6}.0" "$m_out" 2>/dev/null || true
-        done
-      elif [ -e "$m_root/usr/lib/libdirectfb-1.4.so.6" ] && [ ! -e "$m_root/usr/lib/libdirectfb-1.4.so.0" ]; then
-        for s in libdirect-1.4.so.0 libfusion-1.4.so.0 libdirectfb-1.4.so.0; do
-          patchelf --replace-needed "$s" "${s%.0}.6" "$m_out" 2>/dev/null || true
-        done
-      fi
-      log "Prepared DirectFB variant for $m_id: $m_out"
+      [ -n "$m_root" ] && [ -d "$m_root/usr/lib" ] && [ -f "$m_root/lib/libdl.so.2" ] || continue
+      build_directfb_for_sysroot "$m_id" "$m_root" "$CACHE_DIR/libdirectfb_fbdev-rot16-$m_id.so"
     done
+    # Keep generic libdirectfb_fbdev-rot16.so for backward compatibility (prefer rx3, else xz)
+    if [ -f "$CACHE_DIR/libdirectfb_fbdev-rot16-rx3.so" ]; then
+      cp -f "$CACHE_DIR/libdirectfb_fbdev-rot16-rx3.so" "$DFB_SO_OUT"
+    elif [ -f "$CACHE_DIR/libdirectfb_fbdev-rot16-xz.so" ]; then
+      cp -f "$CACHE_DIR/libdirectfb_fbdev-rot16-xz.so" "$DFB_SO_OUT"
+    fi
   else
     warn "DirectFB source not cached; skipping libdirectfb_fbdev.so build (run --install-deps or pass --directfb-src=PATH)."
   fi
@@ -895,6 +965,10 @@ package_target() {
 
   cp "$REPO_ROOT/scripts/shims/seqinject2" "$REPO_ROOT/scripts/shims/udplog" "$REPO_ROOT/scripts/shims/powerbtn" "$out/"
   chmod 755 "$out/seqinject2" "$out/udplog" "$out/powerbtn"
+  if [ -f "$REPO_ROOT/scripts/shims/eng2rb" ]; then
+    cp "$REPO_ROOT/scripts/shims/eng2rb" "$out/"
+    chmod 755 "$out/eng2rb"
+  fi
 
   if [ "$SHIMS_BUILT" -eq 1 ]; then
     cp "$REPO_ROOT/scripts/shims/knobshim2.so" \

@@ -1,0 +1,611 @@
+/* dualboot_hud.h — Shared lightweight on-screen HUD overlay & hit-testing header
+ * for DualBoot Engine Prime4 (XDJ-RX3 1280x800 & XDJ-XZ 800x480).
+ *
+ * Single source of truth used by BOTH:
+ *   - scripts/shims/fbshim-tsc.c   (touch hit-test, 2-tap safe eject, settings IPC)
+ *   - DirectFB systems/fbdev/fbdev.c (injected in scripts/build-dualboot-prime4.sh)
+ *
+ * Design goals:
+ *   - Compact translucent top-right pill bar (configurable via DUALBOOT_HUD=0|1
+ *     and DUALBOOT_HUD_POS=top-right|top-left|bottom-right)
+ *   - Per-slot media badges when mounted:
+ *       USB1 x / USB2 x  (removable USB flash/HDD — 2-tap confirm eject!)
+ *       SD1 x  / SD2 x   (Prime 4 SD/SDHC/SDXC card — 2-tap confirm eject!)
+ *       INT [lock]       (Engine Prime 4 internal SATA drive — LOCKED, cannot eject!)
+ *   - Small Settings button ([gear] SET) that triggers Pioneer UTILITY/Settings
+ *     via /tmp/dualboot_menu_req -> knobshim2.c -> start_utility_menu_hold(1300).
+ *   - Pure C99, zero external dependencies, safe for glibc 2.13 ARM32 soft-float.
+ */
+#ifndef DUALBOOT_HUD_H
+#define DUALBOOT_HUD_H
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <sys/time.h>
+
+#define DB_HUD_STATE_USB_PATH  "/tmp/dualboot_usb_state"
+#define DB_HUD_STATE_UI_PATH   "/tmp/dualboot_hud_ui"
+#define DB_HUD_EJECT_REQ_PATH  "/tmp/dualboot_eject_req"
+#define DB_HUD_MENU_REQ_PATH   "/tmp/dualboot_menu_req"
+#define DB_HUD_CMD_REQ_PATH    "/tmp/dualboot_hud_cmd"
+
+#define DB_HUD_POS_TOP_RIGHT    0
+#define DB_HUD_POS_TOP_LEFT     1
+#define DB_HUD_POS_BOTTOM_RIGHT 2
+
+#define DB_HUD_BTN_NONE         0
+#define DB_HUD_BTN_SLOT1        1
+#define DB_HUD_BTN_SLOT2        2
+#define DB_HUD_BTN_SETTINGS     3
+#define DB_HUD_BTN_DRAWER       4
+#define DB_HUD_BTN_SOURCE       5
+#define DB_HUD_BTN_INFO         6
+#define DB_HUD_BTN_TAGLIST      7
+#define DB_HUD_BTN_LINK         8
+#define DB_HUD_BTN_REKORDBOX    9
+#define DB_HUD_BTN_MIC          10
+
+#define DB_HUD_MAX_BTNS         10
+#define DB_HUD_ARM_MS           4000ULL
+#define DB_HUD_FLASH_MS         1500ULL
+
+typedef struct {
+    int enabled;
+    int pos;
+    int slot1_mounted;
+    int slot1_internal;
+    int slot1_is_sd;
+    int slot2_mounted;
+    int slot2_internal;
+    int slot2_is_sd;
+    int ejecting;
+    int drawer_open;      /* 1 = show expanded XDJ section row (SRC/INFO/TAG/LNK/RB/MIC) */
+    int armed_slot;       /* 0, 1, or 2 — 2-tap confirm pending */
+    int locked_slot;      /* 0, 1, or 2 — briefly flashed when user taps INT lock */
+    int menu_flash;       /* 1 while SET button tap feedback is active */
+    unsigned long long armed_until_ms;
+    unsigned long long locked_until_ms;
+    unsigned long long menu_until_ms;
+} DualBootHudState;
+
+typedef struct {
+    int id;               /* DB_HUD_BTN_* */
+    int x, y, w, h;       /* logical coords inside [0..log_w) x [0..log_h) */
+    char label[8];
+    int icon;             /* 0=none, 1=eject-x, 2=padlock, 3=gear */
+    int is_locked;
+    int is_armed;
+    int is_sd;
+    int is_active;
+} DualBootHudBtn;
+
+static unsigned long long db_hud_now_ms(void)
+{
+    struct timeval tv;
+    if (gettimeofday(&tv, NULL) != 0)
+        return 0;
+    return (unsigned long long)tv.tv_sec * 1000ULL +
+           (unsigned long long)(tv.tv_usec / 1000);
+}
+
+static int db_hud_atoi(const char *s)
+{
+    int v = 0;
+    if (!s) return 0;
+    while (*s == ' ' || *s == '\t') s++;
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10 + (*s - '0');
+        s++;
+    }
+    return v;
+}
+
+static unsigned long long db_hud_atoull(const char *s)
+{
+    unsigned long long v = 0;
+    if (!s) return 0;
+    while (*s == ' ' || *s == '\t') s++;
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10ULL + (unsigned long long)(*s - '0');
+        s++;
+    }
+    return v;
+}
+
+static int db_hud_read_file(const char *path, char *buf, size_t cap)
+{
+    int fd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY, 0);
+    if (fd < 0) return -1;
+    ssize_t n = syscall(SYS_read, fd, buf, cap - 1);
+    syscall(SYS_close, fd);
+    if (n <= 0) {
+        buf[0] = '\0';
+        return 0;
+    }
+    buf[n] = '\0';
+    return (int)n;
+}
+
+static int db_hud_kv_int(const char *buf, const char *key, int def_val)
+{
+    const char *p = strstr(buf, key);
+    if (!p) return def_val;
+    /* Require line start or newline before key to avoid suffix collisions */
+    if (p != buf && p[-1] != '\n') return def_val;
+    return db_hud_atoi(p + strlen(key));
+}
+
+static int db_hud_kv_nonempty(const char *buf, const char *key)
+{
+    const char *p = strstr(buf, key);
+    if (!p) return 0;
+    if (p != buf && p[-1] != '\n') return 0;
+    p += strlen(key);
+    while (*p == ' ' || *p == '\t') p++;
+    return (*p != '\0' && *p != '\n' && *p != '\r');
+}
+
+static unsigned long long db_hud_kv_ull(const char *buf, const char *key)
+{
+    const char *p = strstr(buf, key);
+    if (!p) return 0;
+    if (p != buf && p[-1] != '\n') return 0;
+    return db_hud_atoull(p + strlen(key));
+}
+
+static void db_hud_load_env(DualBootHudState *st)
+{
+    const char *en = getenv("DUALBOOT_HUD");
+    st->enabled = (en && *en) ? (db_hud_atoi(en) != 0) : 1;
+
+    const char *pos = getenv("DUALBOOT_HUD_POS");
+    st->pos = DB_HUD_POS_TOP_RIGHT;
+    if (pos && *pos) {
+        if (strcmp(pos, "top-left") == 0)
+            st->pos = DB_HUD_POS_TOP_LEFT;
+        else if (strcmp(pos, "bottom-right") == 0)
+            st->pos = DB_HUD_POS_BOTTOM_RIGHT;
+    }
+}
+
+static void db_hud_read_state(DualBootHudState *st, unsigned long long now)
+{
+    char buf[512];
+    memset(st, 0, sizeof(*st));
+    db_hud_load_env(st);
+    if (!st->enabled) return;
+
+    if (db_hud_read_file(DB_HUD_STATE_USB_PATH, buf, sizeof(buf)) > 0) {
+        st->slot1_mounted  = db_hud_kv_nonempty(buf, "slot1=");
+        st->slot1_internal = db_hud_kv_int(buf, "slot1_internal=", 0) ? 1 : 0;
+        st->slot1_is_sd    = db_hud_kv_int(buf, "slot1_is_sd=", 0) ? 1 : 0;
+        st->slot2_mounted  = db_hud_kv_nonempty(buf, "slot2=");
+        st->slot2_internal = db_hud_kv_int(buf, "slot2_internal=", 0) ? 1 : 0;
+        st->slot2_is_sd    = db_hud_kv_int(buf, "slot2_is_sd=", 0) ? 1 : 0;
+        st->ejecting       = db_hud_kv_int(buf, "ejecting=", 0) ? 1 : 0;
+    }
+
+    if (db_hud_read_file(DB_HUD_STATE_UI_PATH, buf, sizeof(buf)) > 0) {
+        st->drawer_open = db_hud_kv_int(buf, "drawer_open=", 0) ? 1 : 0;
+        int as = db_hud_kv_int(buf, "armed_slot=", 0);
+        unsigned long long au = db_hud_kv_ull(buf, "armed_until=");
+        if ((as == 1 || as == 2) && au > now) {
+            st->armed_slot = as;
+            st->armed_until_ms = au;
+        }
+        int ls = db_hud_kv_int(buf, "locked_slot=", 0);
+        unsigned long long lu = db_hud_kv_ull(buf, "locked_until=");
+        if ((ls == 1 || ls == 2) && lu > now) {
+            st->locked_slot = ls;
+            st->locked_until_ms = lu;
+        }
+        unsigned long long mu = db_hud_kv_ull(buf, "menu_until=");
+        if (mu > now) {
+            st->menu_flash = 1;
+            st->menu_until_ms = mu;
+        }
+    }
+}
+
+static void db_hud_write_ui_state(const DualBootHudState *st)
+{
+    char buf[192];
+    int n = snprintf(buf, sizeof(buf),
+                     "drawer_open=%d\n"
+                     "armed_slot=%d\narmed_until=%llu\n"
+                     "locked_slot=%d\nlocked_until=%llu\n"
+                     "menu_until=%llu\n",
+                     st->drawer_open ? 1 : 0,
+                     st->armed_slot, st->armed_until_ms,
+                     st->locked_slot, st->locked_until_ms,
+                     st->menu_until_ms);
+    if (n <= 0) return;
+    int fd = (int)syscall(SYS_openat, AT_FDCWD, DB_HUD_STATE_UI_PATH,
+                          O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        (void)syscall(SYS_write, fd, buf, (size_t)n);
+        syscall(SYS_close, fd);
+    }
+}
+
+/* Compute exact HUD button layout in logical screen coordinates [0..log_w) x [0..log_h).
+ * Returns number of visible buttons (1..3). */
+static int db_hud_compute_layout(int log_w, int log_h,
+                                 const DualBootHudState *st,
+                                 DualBootHudBtn *btns, int max_btns)
+{
+    if (!st || !st->enabled || !btns || max_btns <= 0 || log_w <= 200 || log_h <= 120)
+        return 0;
+
+    int compact = (log_w < 1000);
+    int btn_h   = compact ? 24 : 28;
+    int gap     = compact ? 4  : 6;
+    int margin  = compact ? 4  : 6;
+    int set_w   = compact ? 50 : 60;
+    int drw_w   = compact ? 24 : 28;
+    int slot_w  = compact ? 64 : 78;
+    int sec_w   = compact ? 38 : 48;
+
+    int y = (st->pos == DB_HUD_POS_BOTTOM_RIGHT)
+            ? (log_h - margin - btn_h)
+            : margin;
+
+    int count = 0;
+    DualBootHudBtn tmp[DB_HUD_MAX_BTNS];
+    memset(tmp, 0, sizeof(tmp));
+
+    /* Primary compact top row: [SLOT1] [SLOT2] [+] [SET] */
+    if (st->slot1_mounted && count < DB_HUD_MAX_BTNS) {
+        DualBootHudBtn *b = &tmp[count++];
+        b->id = DB_HUD_BTN_SLOT1;
+        b->w = slot_w; b->h = btn_h;
+        b->is_locked = st->slot1_internal;
+        b->is_sd     = st->slot1_is_sd;
+        b->is_armed  = (!st->slot1_internal && st->armed_slot == 1);
+        if (st->ejecting && !st->slot1_internal) {
+            snprintf(b->label, sizeof(b->label), "EJ..");
+            b->icon = 0;
+        } else if (st->slot1_internal) {
+            snprintf(b->label, sizeof(b->label), (st->locked_slot == 1) ? "LOCK" : "INT");
+            b->icon = 2; /* padlock */
+        } else if (b->is_armed) {
+            snprintf(b->label, sizeof(b->label), "EJ?");
+            b->icon = 1;
+        } else {
+            snprintf(b->label, sizeof(b->label), st->slot1_is_sd ? "SD1" : "USB1");
+            b->icon = 1; /* eject-x */
+        }
+    }
+
+    if (st->slot2_mounted && count < DB_HUD_MAX_BTNS) {
+        DualBootHudBtn *b = &tmp[count++];
+        b->id = DB_HUD_BTN_SLOT2;
+        b->w = slot_w; b->h = btn_h;
+        b->is_locked = st->slot2_internal;
+        b->is_sd     = st->slot2_is_sd;
+        b->is_armed  = (!st->slot2_internal && st->armed_slot == 2);
+        if (st->ejecting && !st->slot2_internal) {
+            snprintf(b->label, sizeof(b->label), "EJ..");
+            b->icon = 0;
+        } else if (st->slot2_internal) {
+            snprintf(b->label, sizeof(b->label), (st->locked_slot == 2) ? "LOCK" : "INT");
+            b->icon = 2;
+        } else if (b->is_armed) {
+            snprintf(b->label, sizeof(b->label), "EJ?");
+            b->icon = 1;
+        } else {
+            snprintf(b->label, sizeof(b->label), st->slot2_is_sd ? "SD2" : "USB2");
+            b->icon = 1;
+        }
+    }
+
+    if (count < DB_HUD_MAX_BTNS) {
+        DualBootHudBtn *b = &tmp[count++];
+        b->id = DB_HUD_BTN_DRAWER;
+        b->w = drw_w; b->h = btn_h;
+        b->icon = 0;
+        b->is_active = st->drawer_open;
+        snprintf(b->label, sizeof(b->label), st->drawer_open ? "X" : "+");
+    }
+
+    if (count < DB_HUD_MAX_BTNS) {
+        DualBootHudBtn *b = &tmp[count++];
+        b->id = DB_HUD_BTN_SETTINGS;
+        b->w = set_w; b->h = btn_h;
+        b->icon = 3; /* gear */
+        b->is_active = st->menu_flash;
+        snprintf(b->label, sizeof(b->label), "SET");
+    }
+
+    int total_w = 0;
+    for (int i = 0; i < count; i++)
+        total_w += tmp[i].w + (i > 0 ? gap : 0);
+
+    int x = (st->pos == DB_HUD_POS_TOP_LEFT)
+            ? margin
+            : (log_w - margin - total_w);
+    if (x < margin) x = margin;
+
+    int out = 0;
+    for (int i = 0; i < count && out < max_btns; i++) {
+        tmp[i].x = x;
+        tmp[i].y = y;
+        btns[out++] = tmp[i];
+        x += tmp[i].w + gap;
+    }
+
+    /* Optional expanded second row: unmapped/hidden XDJ-RX3 & XDJ-XZ sections */
+    if (st->drawer_open) {
+        static const struct { int id; const char *lbl; } k_secs[6] = {
+            { DB_HUD_BTN_SOURCE,    "SRC"  },
+            { DB_HUD_BTN_INFO,      "INFO" },
+            { DB_HUD_BTN_TAGLIST,   "TAG"  },
+            { DB_HUD_BTN_LINK,      "LNK"  },
+            { DB_HUD_BTN_REKORDBOX, "RB"   },
+            { DB_HUD_BTN_MIC,       "MIC"  },
+        };
+        int row2_y = (st->pos == DB_HUD_POS_BOTTOM_RIGHT)
+                     ? (y - gap - btn_h)
+                     : (y + btn_h + gap);
+        int row2_w = 6 * sec_w + 5 * gap;
+        int rx = (st->pos == DB_HUD_POS_TOP_LEFT)
+                 ? margin
+                 : (log_w - margin - row2_w);
+        if (rx < margin) rx = margin;
+        for (int s = 0; s < 6 && out < max_btns; s++) {
+            DualBootHudBtn *b = &btns[out++];
+            memset(b, 0, sizeof(*b));
+            b->id = k_secs[s].id;
+            b->x = rx; b->y = row2_y;
+            b->w = sec_w; b->h = btn_h;
+            snprintf(b->label, sizeof(b->label), "%s", k_secs[s].lbl);
+            rx += sec_w + gap;
+        }
+    }
+    return out;
+}
+
+/* Return button ID at logical touch coords (sx, sy), or DB_HUD_BTN_NONE.
+ * Uses a tiny 2px touch padding to make small pills effortless to tap live. */
+static int db_hud_hit_test(int sx, int sy,
+                           const DualBootHudBtn *btns, int count)
+{
+    for (int i = 0; i < count; i++) {
+        if (sx >= btns[i].x - 2 && sx < btns[i].x + btns[i].w + 2 &&
+            sy >= btns[i].y - 2 && sy < btns[i].y + btns[i].h + 2) {
+            return btns[i].id;
+        }
+    }
+    return DB_HUD_BTN_NONE;
+}
+
+/* Minimal crisp 5x7 uppercase bitmap font (only chars used by HUD labels). */
+static const uint8_t *db_hud_glyph(char c)
+{
+    static const uint8_t g_blank[7] = {0,0,0,0,0,0,0};
+    static const uint8_t g_A[7] = {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11};
+    static const uint8_t g_B[7] = {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E};
+    static const uint8_t g_C[7] = {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E};
+    static const uint8_t g_D[7] = {0x1C,0x12,0x11,0x11,0x11,0x12,0x1C};
+    static const uint8_t g_E[7] = {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F};
+    static const uint8_t g_F[7] = {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10};
+    static const uint8_t g_G[7] = {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F};
+    static const uint8_t g_I[7] = {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E};
+    static const uint8_t g_J[7] = {0x07,0x02,0x02,0x02,0x12,0x12,0x0C};
+    static const uint8_t g_K[7] = {0x11,0x12,0x14,0x18,0x14,0x12,0x11};
+    static const uint8_t g_L[7] = {0x10,0x10,0x10,0x10,0x10,0x10,0x1F};
+    static const uint8_t g_M[7] = {0x11,0x1B,0x15,0x15,0x11,0x11,0x11};
+    static const uint8_t g_N[7] = {0x11,0x19,0x15,0x13,0x11,0x11,0x11};
+    static const uint8_t g_O[7] = {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E};
+    static const uint8_t g_R[7] = {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11};
+    static const uint8_t g_S[7] = {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E};
+    static const uint8_t g_T[7] = {0x1F,0x04,0x04,0x04,0x04,0x04,0x04};
+    static const uint8_t g_U[7] = {0x11,0x11,0x11,0x11,0x11,0x11,0x0E};
+    static const uint8_t g_X[7] = {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11};
+    static const uint8_t g_PLUS[7] = {0x00,0x04,0x04,0x1F,0x04,0x04,0x00};
+    static const uint8_t g_1[7] = {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E};
+    static const uint8_t g_2[7] = {0x0E,0x11,0x01,0x06,0x08,0x10,0x1F};
+    static const uint8_t g_Q[7] = {0x0E,0x11,0x01,0x06,0x04,0x00,0x04}; /* ? */
+    static const uint8_t g_DOT[7] = {0x00,0x00,0x00,0x00,0x00,0x06,0x06};
+
+    switch (c) {
+    case 'A': return g_A; case 'B': return g_B; case 'C': return g_C;
+    case 'D': return g_D; case 'E': return g_E; case 'F': return g_F;
+    case 'G': return g_G; case 'I': return g_I; case 'J': return g_J;
+    case 'K': return g_K; case 'L': return g_L; case 'M': return g_M;
+    case 'N': return g_N; case 'O': return g_O; case 'R': return g_R;
+    case 'S': return g_S; case 'T': return g_T; case 'U': return g_U;
+    case 'X': return g_X; case '+': return g_PLUS;
+    case '1': return g_1; case '2': return g_2;
+    case '?': return g_Q; case '.': return g_DOT;
+    default:  return g_blank;
+    }
+}
+
+static inline void db_hud_blend_px(unsigned char *dst, int fw, int fh, int fpitch,
+                                   int land_w, int land_h, int deg,
+                                   int lx, int ly, uint32_t rgb, unsigned int alpha)
+{
+    int row, col;
+    if (lx < 0 || lx >= land_w || ly < 0 || ly >= land_h)
+        return;
+    if (deg == 90) {
+        row = land_w - 1 - lx;
+        col = ly;
+    } else if (deg == 270) {
+        row = lx;
+        col = land_h - 1 - ly;
+    } else if (deg == 180) {
+        row = land_h - 1 - ly;
+        col = land_w - 1 - lx;
+    } else {
+        row = ly;
+        col = lx;
+    }
+    if (col < 0 || col >= fw || row < 0 || row >= fh)
+        return;
+    uint32_t *dp = (uint32_t *)(dst + row * fpitch + col * 4);
+    if (alpha >= 255) {
+        *dp = 0xFF000000U | (rgb & 0x00FFFFFFU);
+        return;
+    }
+    uint32_t bg = *dp;
+    unsigned int inv = 255U - alpha;
+    unsigned int r = (((rgb >> 16) & 0xFFU) * alpha + ((bg >> 16) & 0xFFU) * inv) / 255U;
+    unsigned int g = (((rgb >>  8) & 0xFFU) * alpha + ((bg >>  8) & 0xFFU) * inv) / 255U;
+    unsigned int b = (( rgb        & 0xFFU) * alpha + ( bg        & 0xFFU) * inv) / 255U;
+    *dp = 0xFF000000U | (r << 16) | (g << 8) | b;
+}
+
+static void db_hud_draw_icon(unsigned char *dst, int fw, int fh, int fpitch,
+                             int land_w, int land_h, int deg,
+                             int x, int y, int icon, uint32_t fg)
+{
+    /* 9x9 crisp pixel icons */
+    static const uint16_t k_eject[9] = {
+        0x000, 0x010, 0x038, 0x07C, 0x0FE, 0x000, 0x0FE, 0x0FE, 0x000
+    };
+    static const uint16_t k_lock[9] = {
+        0x038, 0x044, 0x044, 0x0FE, 0x0FE, 0x0EE, 0x0EE, 0x0FE, 0x000
+    };
+    static const uint16_t k_gear[9] = {
+        0x054, 0x0FE, 0x139, 0x0C6, 0x1C7, 0x0C6, 0x139, 0x0FE, 0x054
+    };
+    const uint16_t *bmp = NULL;
+    if (icon == 1) bmp = k_eject;
+    else if (icon == 2) bmp = k_lock;
+    else if (icon == 3) bmp = k_gear;
+    if (!bmp) return;
+
+    for (int r = 0; r < 9; r++) {
+        for (int c = 0; c < 9; c++) {
+            if ((bmp[r] >> (8 - c)) & 1U) {
+                db_hud_blend_px(dst, fw, fh, fpitch, land_w, land_h, deg,
+                                x + c, y + r, fg, 255);
+            }
+        }
+    }
+}
+
+/* Draw the compact translucent HUD overlay directly onto the rotated 32-bit fb.
+ * Re-reads /tmp/dualboot_usb_state & /tmp/dualboot_hud_ui at most ~4 Hz. */
+static void db_hud_draw(unsigned char *dst, int fw, int fh, int fpitch,
+                        int deg, int land_w, int land_h,
+                        int off_x, int off_y, int out_w, int out_h,
+                        int log_w, int log_h)
+{
+    static unsigned long long s_last_poll_ms = 0;
+    static DualBootHudState s_state;
+    static int s_inited = 0;
+
+    if (!dst || fw <= 0 || fh <= 0 || fpitch <= 0 || log_w <= 0 || log_h <= 0 ||
+        out_w <= 0 || out_h <= 0)
+        return;
+
+    unsigned long long now = db_hud_now_ms();
+    if (!s_inited || now < s_last_poll_ms || now - s_last_poll_ms >= 250ULL) {
+        db_hud_read_state(&s_state, now);
+        s_last_poll_ms = now;
+        s_inited = 1;
+    }
+    if (!s_state.enabled)
+        return;
+
+    DualBootHudBtn btns[DB_HUD_MAX_BTNS];
+    int n = db_hud_compute_layout(log_w, log_h, &s_state, btns, DB_HUD_MAX_BTNS);
+
+    for (int i = 0; i < n; i++) {
+        const DualBootHudBtn *b = &btns[i];
+        int bx = off_x + (b->x * out_w) / log_w;
+        int by = off_y + (b->y * out_h) / log_h;
+        int bw = (b->w * out_w) / log_w;
+        int bh = (b->h * out_h) / log_h;
+        if (bw < 16 || bh < 12) continue;
+
+        uint32_t bg     = 0x101620U;
+        uint32_t border = 0x3B82F6U;
+        uint32_t fg     = 0xF1F5F9U;
+        uint32_t icon_c = 0x93C5FDU;
+
+        if (b->id == DB_HUD_BTN_SETTINGS) {
+            if (b->is_active) {
+                bg = 0x0EA5E9U; border = 0xE0F2FEU; fg = 0xFFFFFFU; icon_c = 0xFFFFFFU;
+            } else {
+                bg = 0x111827U; border = 0x64748BU; fg = 0xE2E8F0U; icon_c = 0x38BDF8U;
+            }
+        } else if (b->id == DB_HUD_BTN_DRAWER) {
+            if (b->is_active) {
+                bg = 0x1E293BU; border = 0x38BDF8U; fg = 0xE0F2FEU;
+            } else {
+                bg = 0x111827U; border = 0x64748BU; fg = 0xCBD5E1U;
+            }
+        } else if (b->id >= DB_HUD_BTN_SOURCE) {
+            bg = 0x0F172AU; border = 0x475569U; fg = 0xE2E8F0U;
+        } else if (b->is_locked) {
+            /* Engine Prime 4 internal SATA drive — clearly locked/protected */
+            bg = 0x1E1B16U;
+            border = (s_state.locked_slot == b->id) ? 0xF59E0BU : 0x78716CU;
+            fg     = (s_state.locked_slot == b->id) ? 0xFDE68AU : 0xD6D3D1U;
+            icon_c = 0xF59E0BU;
+        } else if (b->is_armed) {
+            bg = 0xB45309U; border = 0xFCD34DU; fg = 0xFFFFFFU; icon_c = 0xFEF08AU;
+        } else if (b->is_sd) {
+            bg = 0x0F1E1AU; border = 0x10B981U; fg = 0xECFDF5U; icon_c = 0x6EE7B7U;
+        } else {
+            bg = 0x17141CU; border = 0xEF4444U; fg = 0xFEF2F2U; icon_c = 0xFCA5A5U;
+        }
+
+        /* Translucent pill fill + crisp 1px border (clipped 1px corners) */
+        for (int py = 0; py < bh; py++) {
+            for (int px = 0; px < bw; px++) {
+                int is_corner = ((px == 0 || px == bw - 1) && (py == 0 || py == bh - 1));
+                if (is_corner) continue;
+                int is_border = (px == 0 || px == bw - 1 || py == 0 || py == bh - 1);
+                if (is_border)
+                    db_hud_blend_px(dst, fw, fh, fpitch, land_w, land_h, deg,
+                                    bx + px, by + py, border, 235);
+                else
+                    db_hud_blend_px(dst, fw, fh, fpitch, land_w, land_h, deg,
+                                    bx + px, by + py, bg, b->is_armed || b->is_active ? 235 : 196);
+            }
+        }
+
+        /* Centered label + icon inside pill */
+        int len = (int)strlen(b->label);
+        int text_w = len * 6 - (len > 0 ? 1 : 0);
+        int icon_w = (b->icon != 0) ? 12 : 0;
+        int total_cw = icon_w + text_w;
+        int cx = bx + (bw - total_cw) / 2;
+        int ty = by + (bh - 7) / 2;
+
+        if (b->icon == 3) {
+            /* Gear on the left of SET */
+            db_hud_draw_icon(dst, fw, fh, fpitch, land_w, land_h, deg,
+                             cx, by + (bh - 9) / 2, b->icon, icon_c);
+            cx += 12;
+        }
+        for (int ci = 0; ci < len; ci++) {
+            const uint8_t *gl = db_hud_glyph(b->label[ci]);
+            for (int gy = 0; gy < 7; gy++) {
+                for (int gx = 0; gx < 5; gx++) {
+                    if ((gl[gy] >> (4 - gx)) & 1U)
+                        db_hud_blend_px(dst, fw, fh, fpitch, land_w, land_h, deg,
+                                        cx + gx, ty + gy, fg, 255);
+                }
+            }
+            cx += 6;
+        }
+        if (b->icon == 1 || b->icon == 2) {
+            /* Eject or Lock icon on the right of USB/SD/INT label */
+            db_hud_draw_icon(dst, fw, fh, fpitch, land_w, land_h, deg,
+                             cx + 2, by + (bh - 9) / 2, b->icon, icon_c);
+        }
+    }
+}
+
+#endif /* DUALBOOT_HUD_H */

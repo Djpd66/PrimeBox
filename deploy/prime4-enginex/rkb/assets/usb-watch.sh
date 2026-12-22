@@ -9,7 +9,7 @@
 #
 # - Prime 4 (JC11, mode=all): watches internal SATA/USB drives (/dev/sd*),
 #   external USB sticks (/dev/sd*), AND external SD card slot (/dev/mmcblk*
-#   with device/type == SD), excluding eMMC/system mounts.
+#   with device/type in SD|SDHC|SDXC or non-MMC removable=1), excluding eMMC/system mounts.
 # - Prime GO (JP11, mode=rear): watches rear USB controllers (usb3/usb4).
 # - Reuses existing EngineX automounts via bind-mount when already mounted
 #   (avoids double-mount issues on exFAT/FAT32).
@@ -19,7 +19,7 @@
 #   physical Media Eject button via knobshim2.so) or `usb-watch.sh eject`.
 #   Also updates /tmp/dualboot_usb_state for LED & slot status feedback.
 #
-# Usage:  sh /data/usb-watch.sh start|stop|status|run|eject [1|2|all]|remount|cycle
+# Usage:  sh /data/usb-watch.sh start|stop|status|run|eject [1|2|sd|all]|remount|cycle
 # =============================================================================
 
 if [ -n "${CHROOT_DIR:-}" ]; then
@@ -44,6 +44,15 @@ STATE_FILE=/tmp/dualboot_usb_state
 BUSES="${USBWATCH_BUSES:-3 4}"
 POLL="${USBWATCH_POLL:-0.25}"
 TIMEOUT_BIN=/data/timeout
+ENG2RB_BIN="${ENG2RB_BIN:-}"
+if [ -z "$ENG2RB_BIN" ]; then
+  if [ -x /data/eng2rb ]; then
+    ENG2RB_BIN=/data/eng2rb
+  elif [ -x /data/enginex/rkb/assets/eng2rb ]; then
+    ENG2RB_BIN=/data/enginex/rkb/assets/eng2rb
+  fi
+fi
+DUALBOOTDENONENGINE_AUTO_ANALYZE="${DUALBOOTDENONENGINE_AUTO_ANALYZE:-1}"
 
 log() { echo "$(date '+%F %T' 2>/dev/null || echo 'now') $$ $*" >> "$LOG"; }
 
@@ -149,6 +158,70 @@ is_system_disk() {
   awk -v d="$d" '$2 ~ /^(\/|\/data|\/boot|\/usr|\/var)$/ && $1 ~ ("^/dev/" d "([^0-9]|$)") { found=1 } END { exit !found }' /proc/mounts 2>/dev/null
 }
 
+# Check whether block device $1 is an external SD/SDHC/SDXC card slot (/dev/mmcblk*)
+is_sd_card() {
+  d=$1
+  case "$d" in
+    mmcblk*) : ;;
+    *) return 1 ;;
+  esac
+  case "$d" in
+    *boot*|*rpmb*) return 1 ;;
+  esac
+  [ -e "/sys/block/$d" ] || return 1
+  is_system_disk "$d" && return 1
+  dtype=$(tr -d '\0\r\n ' < "/sys/block/$d/device/type" 2>/dev/null | tr 'a-z' 'A-Z' || true)
+  case "$dtype" in
+    SD|SDHC|SDXC) return 0 ;;
+    MMC) return 1 ;;
+  esac
+  if [ -r "/sys/block/$d/removable" ]; then
+    rmv=$(tr -d ' \t\r\n' < "/sys/block/$d/removable" 2>/dev/null || true)
+    [ "$rmv" = "1" ] && return 0
+  fi
+  return 1
+}
+
+# Check whether block device $1 is an internal/fixed drive (Prime 4 2.5" SATA bay)
+# that must NOT be unmounted by the physical EJECT button.
+INTERNAL_LIST=/data/dualboot_internal_disks
+is_internal_drive() {
+  d=$1
+  [ -n "$d" ] || return 1
+
+  # Explicit user pin list (block name or model/serial substring, one per line)
+  if [ -r "$INTERNAL_LIST" ]; then
+    mdl=$(tr -d '\0\r\n' < "/sys/block/$d/device/model" 2>/dev/null || true)
+    ser=$(tr -d '\0\r\n' < "/sys/block/$d/device/serial" 2>/dev/null || true)
+    while IFS= read -r entry; do
+      case "$entry" in ''|\#*) continue ;; esac
+      [ "$entry" = "$d" ] && return 0
+      case "$mdl" in *"$entry"*) return 0 ;; esac
+      case "$ser" in *"$entry"*) return 0 ;; esac
+    done < "$INTERNAL_LIST"
+  fi
+
+  # External SD cards on Prime 4 are always removable even if a kernel reports removable=0
+  if is_sd_card "$d"; then
+    return 1
+  fi
+
+  tgt=$(readlink "/sys/block/$d" 2>/dev/null || true)
+  case "$tgt" in
+    *"/ata"*|*"/ahci"*|*"/sata"*) return 0 ;;
+  esac
+
+  # On Linux, USB flash drives & SD cards report removable=1;
+  # internal SATA drives (and fixed bridges) report removable=0.
+  if [ -r "/sys/block/$d/removable" ]; then
+    rmv=$(tr -d ' \t\r\n' < "/sys/block/$d/removable" 2>/dev/null || true)
+    if [ "$rmv" = "0" ]; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 # List all candidate external storage block devices (one per line)
 list_storage_devs() {
   if [ "$WATCH_MODE" = "rear" ]; then
@@ -172,14 +245,11 @@ list_storage_devs() {
     echo "$bname"
   done
 
-  # External SD card slot(s) (/dev/mmcblk* where device/type == SD)
+  # External SD/SDHC/SDXC card slot(s) (/dev/mmcblk*, excluding eMMC/boot/rpmb/system)
   for blk in /sys/block/mmcblk*; do
     [ -e "$blk" ] || continue
     bname=${blk##*/}
-    case "$bname" in *boot*|*rpmb*) continue ;; esac
-    is_system_disk "$bname" && continue
-    dtype=$(tr -d '\0\r\n ' < "$blk/device/type" 2>/dev/null | tr 'a-z' 'A-Z')
-    if [ "$dtype" = "SD" ]; then
+    if is_sd_card "$bname"; then
       echo "$bname"
     fi
   done
@@ -434,14 +504,325 @@ attach_slot() {
   return 2
 }
 
+# --- gig-safe zero-write shadow eng2rb analyzer (Engine m.db + loose files + RB merge) ---
+eng2rb_pid_file() { echo "/tmp/eng2rb.usb$1.pid"; }
+eng2rb_rc_file()  { echo "/tmp/eng2rb.usb$1.rc"; }
+eng2rb_shadow_base() {
+  slot=$1
+  # Prefer tmpfs (/tmp) if >= 256 MB free; fallback to /data/eng2rb-shadow (never writes to USB/SD!)
+  tmp_kb=$(df -Pk /tmp 2>/dev/null | awk 'NR==2 {print $4}')
+  case "$tmp_kb" in ''|*[!0-9]*) tmp_kb=0 ;; esac
+  if [ "$tmp_kb" -ge 262144 ]; then
+    echo "/tmp/eng2rb-shadow/usb$slot"
+  else
+    echo "/data/eng2rb-shadow/usb$slot"
+  fi
+}
+
+eng2rb_shadow_dir_file() { echo "/tmp/eng2rb.usb$1.shadow"; }
+
+unmount_tree_under() {
+  prefix=$1
+  [ -n "$prefix" ] || return 0
+  # Unmount nested mounts deepest-first so nothing stays busy
+  awk -v p="$prefix" '$2 == p || index($2, p "/") == 1 { gsub(/\\040/, " ", $2); print $2 }' /proc/mounts 2>/dev/null \
+    | sort -r | while IFS= read -r mp; do
+      [ -n "$mp" ] || continue
+      umount "$mp" 2>/dev/null || umount -l "$mp" 2>/dev/null || true
+    done
+}
+
+cleanup_shadow_slot() {
+  slot=$1
+  sf=$(eng2rb_shadow_dir_file "$slot")
+  shdir=""
+  [ -f "$sf" ] && shdir=$(cat "$sf" 2>/dev/null || true)
+  if [ -n "$shdir" ]; then
+    unmount_tree_under "$shdir/view"
+    rm -rf "$shdir" 2>/dev/null || true
+  fi
+  rm -f "$sf" 2>/dev/null || true
+  # Clean any stale fixed shadow locations if left behind
+  for base in "/tmp/eng2rb-shadow/usb$slot" "/data/eng2rb-shadow/usb$slot"; do
+    if [ -d "$base" ]; then
+      unmount_tree_under "$base/view"
+      rm -rf "$base" 2>/dev/null || true
+    fi
+  done
+}
+
+kill_eng2rb_for_mount() {
+  mnt=$1
+  for p in /proc/[0-9]*; do
+    pid=${p#/proc/}
+    [ "$pid" = "$$" ] && continue
+    [ -r "$p/cmdline" ] || continue
+    cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null || true)
+    case "$cmd" in
+      *"/eng2rb"*"$mnt"*|*"eng2rb $mnt"*)
+        kill -TERM "$pid" 2>/dev/null || true
+        ;;
+    esac
+  done
+}
+
+stop_eng2rb_for_slot() {
+  slot=$1
+  mnt=$(slot_mnt "$slot")
+  pf=$(eng2rb_pid_file "$slot")
+  rf=$(eng2rb_rc_file "$slot")
+  kill_eng2rb_for_mount "$mnt"
+  if [ -f "$pf" ]; then
+    epid=$(cat "$pf" 2>/dev/null || true)
+    if [ -n "$epid" ] && kill -0 "$epid" 2>/dev/null; then
+      kill -TERM "$epid" 2>/dev/null || true
+      i=0
+      while [ $i -lt 10 ] && kill -0 "$epid" 2>/dev/null; do
+        sleep 0.1
+        i=$((i + 1))
+      done
+      kill -9 "$epid" 2>/dev/null || true
+      log "eng2rb[usb$slot]: stopped wrapper pid=$epid"
+    fi
+  fi
+  # Ensure any child eng2rb still holding $mnt exits before unmount
+  i=0
+  while [ $i -lt 10 ]; do
+    alive=0
+    for p in /proc/[0-9]*; do
+      pid=${p#/proc/}
+      [ "$pid" = "$$" ] && continue
+      [ -r "$p/cmdline" ] || continue
+      cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null || true)
+      case "$cmd" in
+        *"/eng2rb"*"$mnt"*|*"eng2rb $mnt"*) alive=1; break ;;
+      esac
+    done
+    [ "$alive" -eq 0 ] && break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if [ "$i" -ge 10 ]; then
+    for p in /proc/[0-9]*; do
+      pid=${p#/proc/}
+      [ "$pid" = "$$" ] && continue
+      [ -r "$p/cmdline" ] || continue
+      cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null || true)
+      case "$cmd" in
+        *"/eng2rb"*"$mnt"*|*"eng2rb $mnt"*) kill -9 "$pid" 2>/dev/null || true ;;
+      esac
+    done
+  fi
+  rm -f "$pf" "$rf" "$rf".tmp.* 2>/dev/null || true
+}
+
+track_open_on_mount() {
+  mnt=$1
+  ch_mnt=$2
+  for fd in /proc/[0-9]*/fd/*; do
+    [ -L "$fd" ] || continue
+    tgt=$(readlink "$fd" 2>/dev/null) || continue
+    case "$tgt" in
+      "$mnt/"*|"$ch_mnt/"*)
+        case "$tgt" in
+          *.mp3|*.MP3|*.wav|*.WAV|*.aif|*.AIF|*.aiff|*.AIFF|*.flac|*.FLAC|*.m4a|*.M4A|*.aac|*.AAC|*.ogg|*.OGG|*.alac|*.ALAC)
+            return 0
+            ;;
+        esac
+        ;;
+    esac
+  done
+  return 1
+}
+
+maybe_start_eng2rb() {
+  slot=$1
+  mnt=$(slot_mnt "$slot")
+  [ "$DUALBOOTDENONENGINE_AUTO_ANALYZE" = "1" ] || return 0
+  [ -n "$ENG2RB_BIN" ] && [ -x "$ENG2RB_BIN" ] || return 0
+  [ -d "$mnt" ] && mountpoint -q "$mnt" 2>/dev/null || return 0
+  if [ -e "$mnt/DUALBOOTDENONENGINE-WAVE-OFF" ] || [ -e "$mnt/ENGINEX-RB-OFF" ]; then
+    log "eng2rb[usb$slot]: opt-out marker found — skipping $mnt"
+    return 0
+  fi
+  stop_eng2rb_for_slot "$slot"
+  shdir=$(eng2rb_shadow_base "$slot")
+  upper="$shdir/upper"
+  mkdir -p "$upper" 2>/dev/null || {
+    log "eng2rb[usb$slot]: cannot create shadow dir $upper — skipping"
+    return 0
+  }
+  echo "$shdir" > "$(eng2rb_shadow_dir_file "$slot")"
+  pf=$(eng2rb_pid_file "$slot")
+  rf=$(eng2rb_rc_file "$slot")
+  rm -f "$rf" 2>/dev/null || true
+  (
+    rc=0
+    if command -v ionice >/dev/null 2>&1; then
+      ionice -c 3 nice -n 15 "$ENG2RB_BIN" "$mnt" --out-root "$upper" >> "$LOG" 2>&1 || rc=$?
+    else
+      nice -n 15 "$ENG2RB_BIN" "$mnt" --out-root "$upper" >> "$LOG" 2>&1 || rc=$?
+    fi
+    echo "$rc" > "$rf.tmp.$$" && mv -f "$rf.tmp.$$" "$rf"
+  ) &
+  echo $! > "$pf"
+  log "eng2rb[usb$slot]: started zero-write shadow analysis pid=$! ($mnt -> $upper)"
+}
+
+build_bind_shadow_view() {
+  mnt=$1
+  upper=$2
+  view=$3
+  unmount_tree_under "$view"
+  rm -rf "$view" 2>/dev/null || true
+  mkdir -p "$view/PIONEER/rekordbox" "$view/PIONEER/USBANLZ" || return 1
+
+  # Bind all top-level entries from physical drive read-only except PIONEER
+  for entry in "$mnt"/*; do
+    [ -e "$entry" ] || continue
+    name=${entry##*/}
+    [ "$name" = "PIONEER" ] && continue
+    if [ -d "$entry" ]; then
+      mkdir -p "$view/$name"
+      mount --bind -o ro "$entry" "$view/$name" 2>/dev/null || mount --bind "$entry" "$view/$name" 2>/dev/null || true
+    elif [ -f "$entry" ]; then
+      : > "$view/$name"
+      mount --bind -o ro "$entry" "$view/$name" 2>/dev/null || mount --bind "$entry" "$view/$name" 2>/dev/null || true
+    fi
+  done
+
+  # Preserve non-rekordbox/non-USBANLZ dirs under PIONEER (e.g. Artwork, DeviceLib)
+  if [ -d "$mnt/PIONEER" ]; then
+    for entry in "$mnt/PIONEER"/*; do
+      [ -e "$entry" ] || continue
+      name=${entry##*/}
+      case "$name" in rekordbox|USBANLZ) continue ;; esac
+      if [ -d "$entry" ]; then
+        mkdir -p "$view/PIONEER/$name"
+        mount --bind -o ro "$entry" "$view/PIONEER/$name" 2>/dev/null || mount --bind "$entry" "$view/PIONEER/$name" 2>/dev/null || true
+      elif [ -f "$entry" ]; then
+        : > "$view/PIONEER/$name"
+        mount --bind -o ro "$entry" "$view/PIONEER/$name" 2>/dev/null || mount --bind "$entry" "$view/PIONEER/$name" 2>/dev/null || true
+      fi
+    done
+  fi
+
+  # Merged PIONEER/rekordbox: keep original files read-only, override export.pdb from shadow
+  if [ -d "$mnt/PIONEER/rekordbox" ]; then
+    for entry in "$mnt/PIONEER/rekordbox"/*; do
+      [ -e "$entry" ] || continue
+      name=${entry##*/}
+      [ "$name" = "export.pdb" ] && continue
+      if [ -d "$entry" ]; then
+        mkdir -p "$view/PIONEER/rekordbox/$name"
+        mount --bind -o ro "$entry" "$view/PIONEER/rekordbox/$name" 2>/dev/null || true
+      elif [ -f "$entry" ]; then
+        : > "$view/PIONEER/rekordbox/$name"
+        mount --bind -o ro "$entry" "$view/PIONEER/rekordbox/$name" 2>/dev/null || true
+      fi
+    done
+  fi
+  for entry in "$upper/PIONEER/rekordbox"/*; do
+    [ -f "$entry" ] || continue
+    name=${entry##*/}
+    : > "$view/PIONEER/rekordbox/$name"
+    mount --bind -o ro "$entry" "$view/PIONEER/rekordbox/$name" 2>/dev/null || mount --bind "$entry" "$view/PIONEER/rekordbox/$name" 2>/dev/null || return 1
+  done
+
+  # Merged PIONEER/USBANLZ: original Pxxx/<hash> + newly generated shadow Pxxx/<hash>
+  for root_a in "$mnt/PIONEER/USBANLZ" "$upper/PIONEER/USBANLZ"; do
+    [ -d "$root_a" ] || continue
+    for bucket in "$root_a"/P*; do
+      [ -d "$bucket" ] || continue
+      bname=${bucket##*/}
+      mkdir -p "$view/PIONEER/USBANLZ/$bname"
+      for hdir in "$bucket"/*; do
+        [ -d "$hdir" ] || continue
+        hname=${hdir##*/}
+        dst="$view/PIONEER/USBANLZ/$bname/$hname"
+        mkdir -p "$dst"
+        # Lower runs first; upper overrides only missing hashes (preserve genuine RB ANLZ)
+        if ! mountpoint -q "$dst" 2>/dev/null; then
+          mount --bind -o ro "$hdir" "$dst" 2>/dev/null || mount --bind "$hdir" "$dst" 2>/dev/null || true
+        fi
+      done
+    done
+  done
+  return 0
+}
+
+apply_shadow_mount() {
+  slot=$1
+  mnt=$(slot_mnt "$slot")
+  ch_mnt=$(slot_ch_mnt "$slot")
+  sf=$(eng2rb_shadow_dir_file "$slot")
+  shdir=""
+  [ -f "$sf" ] && shdir=$(cat "$sf" 2>/dev/null || true)
+  [ -n "$shdir" ] && [ -f "$shdir/upper/PIONEER/rekordbox/export.pdb" ] || return 1
+
+  unmount_tree_under "$ch_mnt"
+  mkdir -p "$ch_mnt"
+
+  # Preferred: read-only multi-lower overlayfs (zero writes to USB/SD, no workdir needed on RK3288)
+  if grep -qw overlay /proc/filesystems 2>/dev/null; then
+    if mount -t overlay overlay -o "ro,lowerdir=$shdir/upper:$mnt" "$ch_mnt" 2>/dev/null; then
+      log "eng2rb[usb$slot]: mounted zero-write multi-lower overlayfs ($shdir/upper:$mnt -> $ch_mnt)"
+      return 0
+    fi
+    mkdir -p "$shdir/work"
+    rm -rf "$shdir/work"/* 2>/dev/null || true
+    if mount -t overlay overlay -o "ro,lowerdir=$mnt,upperdir=$shdir/upper,workdir=$shdir/work" "$ch_mnt" 2>/dev/null; then
+      log "eng2rb[usb$slot]: mounted zero-write overlayfs ($mnt + $shdir/upper -> $ch_mnt)"
+      return 0
+    fi
+    log "eng2rb[usb$slot]: overlayfs mount failed — falling back to read-only bind view"
+  fi
+
+  # Fallback: pure read-only tmpfs bind-mount view (works on kernels without overlayfs)
+  if build_bind_shadow_view "$mnt" "$shdir/upper" "$shdir/view"; then
+    if mount --bind "$shdir/view" "$ch_mnt" 2>/dev/null; then
+      log "eng2rb[usb$slot]: mounted zero-write bind view ($shdir/view -> $ch_mnt)"
+      return 0
+    fi
+  fi
+
+  # Safety fallback: restore original direct mount so USB stays 100% playable
+  mount --bind "$mnt" "$ch_mnt" 2>/dev/null || true
+  log "eng2rb[usb$slot]: shadow mount failed — reverted to direct mount"
+  return 1
+}
+
+refresh_slot_for_eng2rb() {
+  slot=$1
+  mnt=$(slot_mnt "$slot")
+  ch_mnt=$(slot_ch_mnt "$slot")
+  if track_open_on_mount "$mnt" "$ch_mnt"; then
+    return 2
+  fi
+  notify_slot "$slot" "umount $mnt" >/dev/null 2>&1 || true
+  sleep 0.2
+  if ! apply_shadow_mount "$slot"; then
+    notify_slot "$slot" "mount $mnt" >/dev/null 2>&1 || true
+    return 1
+  fi
+  if notify_slot "$slot" "mount $mnt"; then
+    log "eng2rb[usb$slot]: refreshed rbp with zero-write shadow library (physical drive untouched)"
+    return 0
+  fi
+  return 1
+}
+
 detach_finish_slot() {
   slot=$1
   mnt=$(slot_mnt "$slot")
   ch_mnt=$(slot_ch_mnt "$slot")
+  stop_eng2rb_for_slot "$slot"
+  unmount_tree_under "$ch_mnt"
   if mountpoint -q "$ch_mnt" 2>/dev/null; then
     umount "$ch_mnt" 2>/dev/null || umount -l "$ch_mnt" 2>/dev/null || true
     log "detach[usb$slot]: unmounted $ch_mnt"
   fi
+  cleanup_shadow_slot "$slot"
   if mountpoint -q "$mnt" 2>/dev/null; then
     umount "$mnt" 2>/dev/null || umount -l "$mnt" 2>/dev/null || true
     log "detach[usb$slot]: unmounted $mnt"
@@ -454,6 +835,7 @@ detach_slot() {
   slot=$1
   mnt=$(slot_mnt "$slot")
   log "detach[usb$slot]: notifying rbp & flushing"
+  stop_eng2rb_for_slot "$slot"
   notify_slot "$slot" "umount $mnt" >/dev/null 2>&1 || true
   sleep 0.25
   sync
@@ -462,6 +844,8 @@ detach_slot() {
 
 detach_both_slots() {
   log "detach[usb1+usb2]: notifying rbp & single batched flush"
+  stop_eng2rb_for_slot 1
+  stop_eng2rb_for_slot 2
   notify_slot 1 "umount $MNT1" >/dev/null 2>&1 || true
   notify_slot 2 "umount $MNT2" >/dev/null 2>&1 || true
   sleep 0.25
@@ -472,9 +856,17 @@ detach_both_slots() {
 
 write_state() {
   s1=$1; n1=$2; s2=$3; n2=$4; ej_cnt=$5; ejecting=$6
-  rb1=0; rb2=0
+  rb1=0; rb2=0; i1=0; i2=0; sd1=0; sd2=0; rem=0
   [ -n "$s1" ] && [ -f "$MNT1/PIONEER/rekordbox/export.pdb" ] && rb1=1
   [ -n "$s2" ] && [ -f "$MNT2/PIONEER/rekordbox/export.pdb" ] && rb2=1
+  if [ -n "$s1" ]; then
+    if is_sd_card "$s1"; then sd1=1; fi
+    if is_internal_drive "$s1"; then i1=1; else rem=$((rem + 1)); fi
+  fi
+  if [ -n "$s2" ]; then
+    if is_sd_card "$s2"; then sd2=1; fi
+    if is_internal_drive "$s2"; then i2=1; else rem=$((rem + 1)); fi
+  fi
   mounted=0
   [ -n "$s1" ] && mounted=$((mounted + 1))
   [ -n "$s2" ] && mounted=$((mounted + 1))
@@ -483,10 +875,15 @@ write_state() {
 slot1=$s1
 slot1_notified=$n1
 slot1_rb=$rb1
+slot1_internal=$i1
+slot1_is_sd=$sd1
 slot2=$s2
 slot2_notified=$n2
 slot2_rb=$rb2
+slot2_internal=$i2
+slot2_is_sd=$sd2
 mounted=$mounted
+removable_mounted=$rem
 ejected=$ej_cnt
 ejecting=$ejecting
 EOF
@@ -494,9 +891,9 @@ EOF
 }
 
 run() {
-  log "=== usb-watch run: mode=$WATCH_MODE chroot=$CHROOT timeout_mode=$TIMEOUT_MODE poll=${POLL}s ==="
-  cur1=""; notif1=0; fail1_ts=""; fail1_cnt=0
-  cur2=""; notif2=0; fail2_ts=""; fail2_cnt=0
+  log "=== usb-watch run: mode=$WATCH_MODE chroot=$CHROOT timeout_mode=$TIMEOUT_MODE poll=${POLL}s eng2rb=${ENG2RB_BIN:-none} auto_analyze=$DUALBOOTDENONENGINE_AUTO_ANALYZE ==="
+  cur1=""; notif1=0; fail1_ts=""; fail1_cnt=0; pend_ref1=0; pend_log1=0
+  cur2=""; notif2=0; fail2_ts=""; fail2_cnt=0; pend_ref2=0; pend_log2=0
   last_state_sig=""
   last_devs=""
   last_rbp=$(rbp_pid)
@@ -534,16 +931,47 @@ run() {
       case "$req" in
         1)
           if [ -n "$cur1" ]; then
-            detach_slot 1
-            mark_ejected "$cur1"
-            cur1=""; notif1=0
+            if is_internal_drive "$cur1"; then
+              log "eject[usb1]: REFUSED eject of internal drive $cur1"
+            else
+              detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0; pend_ref1=0
+            fi
           fi
           ;;
         2)
           if [ -n "$cur2" ]; then
-            detach_slot 2
-            mark_ejected "$cur2"
-            cur2=""; notif2=0
+            if is_internal_drive "$cur2"; then
+              log "eject[usb2]: REFUSED eject of internal drive $cur2"
+            else
+              detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0; pend_ref2=0
+            fi
+          fi
+          ;;
+        sd)
+          sd_ej=0
+          if [ -n "$cur1" ] && is_sd_card "$cur1"; then
+            detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0; pend_ref1=0; sd_ej=1
+            log "eject[sd]: safely unmounted SD card from usb1"
+          fi
+          if [ -n "$cur2" ] && is_sd_card "$cur2"; then
+            detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0; pend_ref2=0; sd_ej=1
+            log "eject[sd]: safely unmounted SD card from usb2"
+          fi
+          [ "$sd_ej" -eq 0 ] && log "eject[sd]: no mounted SD card found"
+          ;;
+        force-1)
+          if [ -n "$cur1" ]; then detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0; fi
+          ;;
+        force-2)
+          if [ -n "$cur2" ]; then detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0; fi
+          ;;
+        force-all)
+          if [ -n "$cur1" ] && [ -n "$cur2" ]; then
+            detach_both_slots; mark_ejected "$cur1"; mark_ejected "$cur2"; cur1=""; notif1=0; cur2=""; notif2=0
+          elif [ -n "$cur1" ]; then
+            detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0
+          elif [ -n "$cur2" ]; then
+            detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0
           fi
           ;;
         remount)
@@ -551,39 +979,33 @@ run() {
           fail1_ts=""; fail2_ts=""
           ;;
         cycle)
-          # Rotate waiting 3rd+ drive (e.g. SD card) into slot 2 (or slot 1)
-          if [ -n "$cur2" ]; then
-            detach_slot 2
-            mark_ejected "$cur2"
-            cur2=""; notif2=0
-          elif [ -n "$cur1" ]; then
-            detach_slot 1
-            mark_ejected "$cur1"
-            cur1=""; notif1=0
-          fi
-          ;;
-        all)
-          if [ -n "$cur1" ] && [ -n "$cur2" ]; then
-            detach_both_slots
-            mark_ejected "$cur1"; mark_ejected "$cur2"
-            cur1=""; notif1=0; cur2=""; notif2=0
-          elif [ -n "$cur1" ]; then
-            detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0
-          elif [ -n "$cur2" ]; then
+          # Rotate waiting 3rd+ drive (e.g. SD card) into a removable slot (never internal!)
+          if [ -n "$cur2" ] && ! is_internal_drive "$cur2"; then
             detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0
+          elif [ -n "$cur1" ] && ! is_internal_drive "$cur1"; then
+            detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0
+          else
+            log "eject[cycle]: REFUSED — no removable slot available"
           fi
           ;;
-        toggle|*)
-          if [ -n "$cur1" ] && [ -n "$cur2" ]; then
+        eject_removable|all|toggle|*)
+          e1=0; e2=0
+          [ -n "$cur1" ] && ! is_internal_drive "$cur1" && e1=1
+          [ -n "$cur2" ] && ! is_internal_drive "$cur2" && e2=1
+          [ -n "$cur1" ] && [ "$e1" -eq 0 ] && log "eject[usb1]: REFUSED eject of internal drive $cur1"
+          [ -n "$cur2" ] && [ "$e2" -eq 0 ] && log "eject[usb2]: REFUSED eject of internal drive $cur2"
+          if [ "$e1" -eq 1 ] && [ "$e2" -eq 1 ]; then
             detach_both_slots
             mark_ejected "$cur1"; mark_ejected "$cur2"
             cur1=""; notif1=0; cur2=""; notif2=0
-            log "eject: all active drives safely unmounted (batched)"
-          elif [ -n "$cur1" ] || [ -n "$cur2" ]; then
-            if [ -n "$cur1" ]; then detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0; fi
-            if [ -n "$cur2" ]; then detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0; fi
-            log "eject: all active drives safely unmounted"
-          else
+            log "eject: all removable drives safely unmounted (batched)"
+          elif [ "$e1" -eq 1 ]; then
+            detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0
+            log "eject: usb1 removable drive safely unmounted"
+          elif [ "$e2" -eq 1 ]; then
+            detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0
+            log "eject: usb2 removable drive safely unmounted"
+          elif [ -z "$cur1" ] && [ -z "$cur2" ] && [ "$req" != "all" ]; then
             : > "$EJECTED_FILE" 2>/dev/null || true
             fail1_ts=""; fail2_ts=""
             log "eject: remount enabled for connected drives"
@@ -596,21 +1018,21 @@ run() {
     if [ -n "$cur1" ]; then
       case " $all_devs " in
         *" $cur1 "*) : ;;
-        *) log "usb1: $cur1 unplugged"; detach_slot 1; cur1=""; notif1=0 ;;
+        *) log "usb1: $cur1 unplugged"; detach_slot 1; cur1=""; notif1=0; pend_ref1=0 ;;
       esac
     fi
     if [ -n "$cur2" ]; then
       case " $all_devs " in
         *" $cur2 "*) : ;;
-        *) log "usb2: $cur2 unplugged"; detach_slot 2; cur2=""; notif2=0 ;;
+        *) log "usb2: $cur2 unplugged"; detach_slot 2; cur2=""; notif2=0; pend_ref2=0 ;;
       esac
     fi
 
     # Re-notify existing mounted slots if rbp restarted
     if [ -n "$rbp" ] && [ "$rbp" != "$last_rbp" ]; then
       sleep 1
-      if [ -n "$cur1" ]; then notif1=0; fi
-      if [ -n "$cur2" ]; then notif2=0; fi
+      if [ -n "$cur1" ]; then notif1=0; pend_ref1=0; fi
+      if [ -n "$cur2" ]; then notif2=0; pend_ref2=0; fi
       log "rbp restarted ($last_rbp -> $rbp), scheduling re-notify"
     fi
 
@@ -639,10 +1061,12 @@ run() {
           attach_slot 1 "$d"
           rc=$?
           if [ $rc -eq 0 ]; then
-            cur1="$d"; notif1=1; fail1_ts=""
+            cur1="$d"; notif1=1; fail1_ts=""; pend_ref1=0
+            maybe_start_eng2rb 1
             break
           elif [ $rc -eq 2 ]; then
-            cur1="$d"; notif1=0; fail1_ts=""
+            cur1="$d"; notif1=0; fail1_ts=""; pend_ref1=0
+            maybe_start_eng2rb 1
             break
           else
             fail1_ts="$d"
@@ -659,10 +1083,12 @@ run() {
           attach_slot 2 "$d"
           rc=$?
           if [ $rc -eq 0 ]; then
-            cur2="$d"; notif2=1; fail2_ts=""
+            cur2="$d"; notif2=1; fail2_ts=""; pend_ref2=0
+            maybe_start_eng2rb 2
             break
           elif [ $rc -eq 2 ]; then
-            cur2="$d"; notif2=0; fail2_ts=""
+            cur2="$d"; notif2=0; fail2_ts=""; pend_ref2=0
+            maybe_start_eng2rb 2
             break
           else
             fail2_ts="$d"
@@ -677,6 +1103,55 @@ run() {
     fi
     if [ -n "$cur2" ] && [ "$notif2" -eq 0 ] && [ -n "$rbp" ]; then
       notify_slot 2 "mount $MNT2" && notif2=1
+    fi
+
+    # Check background eng2rb completion; refresh rbp ONLY on exit 0 and NO open audio file
+    rf1=$(eng2rb_rc_file 1)
+    if [ -f "$rf1" ]; then
+      erc1=$(cat "$rf1" 2>/dev/null || echo 1)
+      rm -f "$rf1" "$(eng2rb_pid_file 1)" 2>/dev/null || true
+      if [ "$erc1" = "0" ] && [ -n "$cur1" ]; then
+        pend_ref1=1; pend_log1=0
+      else
+        if [ "$erc1" = "1" ]; then
+          log "eng2rb[usb1]: exited with error rc=1 (USB kept playable)"
+        fi
+        [ "$pend_ref1" -eq 0 ] && cleanup_shadow_slot 1
+      fi
+    fi
+    if [ "$pend_ref1" -eq 1 ] && [ -n "$cur1" ] && [ "$notif1" -eq 1 ] && [ -n "$rbp" ]; then
+      refresh_slot_for_eng2rb 1
+      rrc=$?
+      if [ $rrc -eq 0 ]; then
+        pend_ref1=0; pend_log1=0
+      elif [ $rrc -eq 2 ] && [ "$pend_log1" -eq 0 ]; then
+        log "eng2rb[usb1]: refresh deferred — audio track currently open on $MNT1"
+        pend_log1=1
+      fi
+    fi
+
+    rf2=$(eng2rb_rc_file 2)
+    if [ -f "$rf2" ]; then
+      erc2=$(cat "$rf2" 2>/dev/null || echo 1)
+      rm -f "$rf2" "$(eng2rb_pid_file 2)" 2>/dev/null || true
+      if [ "$erc2" = "0" ] && [ -n "$cur2" ]; then
+        pend_ref2=1; pend_log2=0
+      else
+        if [ "$erc2" = "1" ]; then
+          log "eng2rb[usb2]: exited with error rc=1 (USB kept playable)"
+        fi
+        [ "$pend_ref2" -eq 0 ] && cleanup_shadow_slot 2
+      fi
+    fi
+    if [ "$pend_ref2" -eq 1 ] && [ -n "$cur2" ] && [ "$notif2" -eq 1 ] && [ -n "$rbp" ]; then
+      refresh_slot_for_eng2rb 2
+      rrc=$?
+      if [ $rrc -eq 0 ]; then
+        pend_ref2=0; pend_log2=0
+      elif [ $rrc -eq 2 ] && [ "$pend_log2" -eq 0 ]; then
+        log "eng2rb[usb2]: refresh deferred — audio track currently open on $MNT2"
+        pend_log2=1
+      fi
     fi
 
     ej_cnt=$(grep -c '.' "$EJECTED_FILE" 2>/dev/null || true)
@@ -704,6 +1179,8 @@ start() {
 }
 
 stop() {
+  stop_eng2rb_for_slot 1
+  stop_eng2rb_for_slot 2
   if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
     kill "$(cat "$PIDFILE")" 2>/dev/null || true
     rm -f "$PIDFILE"
@@ -716,6 +1193,7 @@ stop() {
 status() {
   echo "mode: $WATCH_MODE"
   echo "timeout_mode: $TIMEOUT_MODE"
+  echo "eng2rb: ${ENG2RB_BIN:-none} (auto_analyze=$DUALBOOTDENONENGINE_AUTO_ANALYZE)"
   echo "pid: $(cat "$PIDFILE" 2>/dev/null || echo none)"
   echo "devs: $(list_storage_devs | tr '\n' ' ')"
   echo "usb1 mounted: $(mountpoint -q "$MNT1" 2>/dev/null && echo yes || echo no) (chroot: $(mountpoint -q "$CH_MNT1" 2>/dev/null && echo yes || echo no))"
@@ -733,8 +1211,9 @@ case "${1:-}" in
   stop)    stop ;;
   status)  status ;;
   run)     run ;;
-  eject)   echo "${2:-all}" > "$EJECT_REQ"; echo "eject requested (${2:-all})" ;;
-  remount) echo "remount" > "$EJECT_REQ"; echo "remount requested" ;;
-  cycle)   echo "cycle" > "$EJECT_REQ"; echo "cycle requested" ;;
-  *) echo "usage: $0 start|stop|status|eject [1|2|all]|remount|cycle"; exit 1 ;;
+  eject)       echo "${2:-eject_removable}" > "$EJECT_REQ"; echo "eject requested (${2:-eject_removable})" ;;
+  eject-force) echo "force-${2:-all}" > "$EJECT_REQ"; echo "force eject requested (${2:-all})" ;;
+  remount)     echo "remount" > "$EJECT_REQ"; echo "remount requested" ;;
+  cycle)       echo "cycle" > "$EJECT_REQ"; echo "cycle requested" ;;
+  *) echo "usage: $0 start|stop|status|eject [1|2|sd|all]|eject-force [1|2|all]|remount|cycle"; exit 1 ;;
 esac

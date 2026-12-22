@@ -27,7 +27,7 @@ LDFLAGS := -L$(RX3LIB) -L$(RX3ULIB) -Wl,-rpath-link,$(RX3LIB):$(RX3ULIB)
 SHARED  := knobshim2.so audioshim.so fbshim-tsc.so gpioshim.so tscshim.so crashcatch.so
 
 # Static ARM helpers (have no soft-float runtime dependency)
-STATIC  := seqinject2 udplog powerbtn
+STATIC  := seqinject2 udplog powerbtn eng2rb
 
 .PHONY: all clean check
 all: $(SHARED) $(STATIC)
@@ -62,6 +62,9 @@ udplog: udplog.c
 
 powerbtn: powerbtn.c
 	$(CC) -O2 -march=armv5t -mfloat-abi=soft -static -o $@ $<
+
+eng2rb: eng2rb.c eng2rb_sqlite.h eng2rb_audio.h eng2rb_rb.h
+	$(CC) -O2 -std=gnu11 -march=armv5t -mfloat-abi=soft -static -Wall -Wextra -Wno-unused-parameter -o $@ eng2rb.c -lm
 
 # Fail the build if any GLIBC version above 2.7, __isoc23_/time64 symbol, or hard-float tag sneaks in.
 check: $(SHARED)

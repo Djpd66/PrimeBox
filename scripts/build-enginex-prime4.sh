@@ -171,17 +171,20 @@ install -m 0644 "$SRC_TMPL/profile" "$RKB_OUT/profile"
 install -m 0755 "$SRC_TMPL/install-on-deck.sh" "$OUT_DIR/install-on-deck.sh"
 install -m 0755 "$SRC_TMPL/install-bundle-on-deck.sh" "$OUT_DIR/install-bundle-on-deck.sh"
 
-# Copy runtime assets built for Prime 4 (supports both XDJ-XZ & XDJ-RX3)
-for f in fix-dev.sh usb-watch.sh seqinject2 udplog powerbtn knobshim2.so audioshim.so fbshim-tsc.so crashcatch.so rbp-audio rbp-audio-rx3 rbp-audio-xz libdirectfb_fbdev-rot16.so libdirectfb_fbdev-rot16-rx3.so libdirectfb_fbdev-rot16-xz.so; do
+# Copy runtime assets built for Prime 4 (supports both XDJ-XZ & XDJ-RX3; rx3toolkit.so is XDJ-RX3 ONLY at runtime)
+for f in fix-dev.sh usb-watch.sh seqinject2 udplog powerbtn eng2rb knobshim2.so audioshim.so fbshim-tsc.so crashcatch.so rx3toolkit.so rbp-audio rbp-audio-rx3 rbp-audio-xz libdirectfb_fbdev-rot16.so libdirectfb_fbdev-rot16-rx3.so libdirectfb_fbdev-rot16-xz.so; do
   if [ -e "$PRIME4_DEPLOY/$f" ]; then
     install -m 0755 "$PRIME4_DEPLOY/$f" "$RKB_OUT/assets/$f"
   fi
 done
+if [ -f "$PRIME4_DEPLOY/rx3toolkit.manifest" ]; then
+  install -m 0644 "$PRIME4_DEPLOY/rx3toolkit.manifest" "$RKB_OUT/assets/rx3toolkit.manifest"
+fi
 
 # Fail loudly if required runtime binaries are missing so incomplete bundles
 # never silently trigger fallback to EngineX OS on the console.
 MISSING_ASSETS=()
-for req in fix-dev.sh usb-watch.sh powerbtn knobshim2.so audioshim.so fbshim-tsc.so; do
+for req in fix-dev.sh usb-watch.sh powerbtn eng2rb knobshim2.so audioshim.so fbshim-tsc.so; do
   [ -f "$RKB_OUT/assets/$req" ] || MISSING_ASSETS+=("$req")
 done
 if [ ! -f "$RKB_OUT/assets/rbp-audio" ] && [ ! -f "$RKB_OUT/assets/rbp-audio-rx3" ] && [ ! -f "$RKB_OUT/assets/rbp-audio-xz" ]; then

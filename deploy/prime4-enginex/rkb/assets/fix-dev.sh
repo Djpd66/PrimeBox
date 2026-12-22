@@ -34,8 +34,8 @@ echo "fb0: $(ls -la "$CHROOT/dev/fb0" 2>/dev/null | awk '{print $1}')"
 echo "dev mounted: $(mountpoint -q "$CHROOT/dev" && echo yes)"
 
 # FIFOs for devices that threads poll/read, preventing 100% CPU busy-spin:
-# (RX3 uses subucom_spi1.0/2.0/rdy3.0/rdy4.0; XZ uses subucom_spi3.0/3.1)
-for d in subucom_spi1.0 subucom_spi2.0 subucom_spi3.0 subucom_spi3.1 subucom_spi_rdy3.0 subucom_spi_rdy4.0 hidg0; do
+# (RX3 uses subucom_spi1.0/2.0/rdy3.0/rdy4.0; XZ uses subucom_spi3.0/3.1/rdy1.0/rdy2.0/rdy4.0)
+for d in subucom_spi1.0 subucom_spi2.0 subucom_spi3.0 subucom_spi3.1 subucom_spi_rdy1.0 subucom_spi_rdy2.0 subucom_spi_rdy3.0 subucom_spi_rdy4.0 hidg0; do
   rm -f "$CHROOT/dev/$d"
   mkfifo "$CHROOT/dev/$d" 2>/dev/null || mknod "$CHROOT/dev/$d" p
   chmod 666 "$CHROOT/dev/$d" 2>/dev/null

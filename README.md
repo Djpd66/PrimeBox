@@ -2,7 +2,7 @@
 
 Run the standalone **rekordbox-based XDJ-RX3 (firmware v1.20) or XDJ-XZ (v1.26) runtime** on supported Denon DJ hardware running EngineX OS.
 
-PrimeBox provides the compatibility layer, build tooling and EngineX integration needed to adapt the Pioneer DJ runtime to the target hardware. With **Dual Boot Switch 1.2.0**, you can choose between:
+DualBootDenonEngine provides the compatibility layer, build tooling and EngineX integration needed to adapt the Pioneer DJ runtime to the target hardware. With **Dual Boot Switch 1.2.0**, you can choose between:
 
 - **EngineX OS**
 - **XDJ-RX3**
@@ -29,11 +29,14 @@ Supported targets:
 | Display and rotation | Working | DirectFB fbdev; RGB565/RGB32 conversion and rotation |
 | Touchscreen | Working | ILI2117 evdev input translated to the RX3 touch protocol |
 | Hardware controls | Working | Buttons, knobs, faders and jog wheels on Prime 4 / Prime GO |
-| USB / SD media | Working | rekordbox database support (`export.pdb`) |
+| USB / SD media | Working | Dual-slot USB + Prime 4 SD/SDHC/SDXC mount & safe eject (`usb-watch.sh eject sd`) on both XDJ-RX3 and XDJ-XZ |
+| Waveforms & auto-analysis (`eng2rb`) | Working | Zero-dependency static C analyzer for loose WAV/AIFF/FLAC/MP3/M4A (150 Hz mono/RGB/3-band `PWV3`–`PWV7`, `PQTZ` beatgrid with LAME delay compensation) |
+| Engine DJ playlists (`m.db`) | Working | Strictly read-only import & automatic merge alongside Rekordbox in a zero-write RAM/local shadow overlay |
 | Audio | Working | 44.1 kHz, master and headphone outputs; multi-channel ALSA / XMOS |
 | Beat FX / Sound Color FX | Working | Prime 4 control and display integration |
 | Prime 4 (JC11) build target | Working | Ubuntu build pipeline |
 | Dual Boot Switch 1.2.0 | Working | EngineX OS / XDJ-RX3 / XDJ-XZ selection |
+| `rx3-toolkit` mod (optional) | XDJ-RX3 only | Builds `Tratosca/rx3-toolkit` (`librx3_core.so` → `rx3toolkit.so`) with `clang`+`lld`; preloaded after Prime 4 shims with auto-fallback; **never loaded on XDJ-XZ** |
 
 “Working” describes the current project test status; hardware and firmware combinations may still behave differently. See [Known limitations and safety](#known-limitations-and-safety).
 
@@ -233,16 +236,71 @@ go test -race ./...
 
 cd -
 sh tests/test-launch-model.sh
+sh tests/test-rx3-toolkit.sh
+sh tests/test-eng2rb.sh
 ```
 
-The model-selection smoke test checks the launcher hand-off without requiring a physical deck. It does not replace testing on the target hardware.
+The smoke tests check the launcher hand-off, XDJ-RX3-only `rx3-toolkit` gating/fallback contract, `eng2rb` audio analysis, Engine DJ `m.db` read-only import, DeviceSQL `export.pdb` / `ANLZ0000.{DAT,EXT,2EX}` output, and dual-library safety invariants without requiring a physical deck. They do not replace testing on the target hardware.
+
+---
+
+## Libraries, Waveforms & Prime 4 SD Card
+
+The runtime bundles **`eng2rb`** (compiled and packaged into `DOWGRANIA/data/enginex/rkb/assets/eng2rb` by `install.sh` / `build-enginex-prime4.sh`). It runs out-of-process at low priority (`nice -n 15`, `ionice -c 3`) with **`--out-root`**, so the **physical USB, SD card or SATA drive is never written to** — zero renamed files, zero backup copies, zero markers on your media (even works with an SD card `LOCK` switch enabled).
+
+### Automatic zero-write shadow merge (no manual toggles)
+
+Generated `export.pdb` and `ANLZ0000.{DAT,EXT,2EX}` files live strictly on the console (`/tmp/eng2rb-shadow/usb{1,2}` when `/tmp` has ≥ 256 MB free, otherwise `/data/eng2rb-shadow/usb{1,2}`) and are exposed to `rbp` via a read-only **multi-lower `overlayfs`** (with automatic fallback to a read-only `tmpfs` `mount --bind` view on kernels without `overlayfs`):
+
+| Media contents | Automatic behavior (zero writes to media) |
+|---|---|
+| Rekordbox only (`export.pdb`, no `m.db`, no loose tracks) | `eng2rb` exits cleanly (`2`) — **direct mount, zero shadow overhead** |
+| Engine DJ only (`Engine Library/Database2/m.db`) | Reads `m.db` read-only; writes playlists, nested folders, track order, cues/loops & 150 Hz waveforms to shadow |
+| **Both Rekordbox + Engine DJ** | Reads **both** read-only and merges them in shadow: keeps Rekordbox playlists & original `ANLZ` intact at root, adds Engine DJ playlists/folders under a dedicated **`Engine DJ`** root folder (zero duplicate tracks) |
+| Loose audio files (WAV/AIFF/FLAC/MP3/M4A) | Analyzed into shadow with 150 Hz waveforms (`PWV3`/`PWV5`/`PWV7`), beatgrid (`PQTZ`) and playlist **“DualBootDenonEngine Analyzed”** |
+
+### Per-drive control markers & SD card eject
+
+- `DUALBOOTDENONENGINE-WAVE-OFF` or `ENGINEX-RB-OFF` on a drive root disables `eng2rb` completely for that drive.
+- `DUALBOOTDENONENGINE_AUTO_ANALYZE=0` disables background analysis globally in `usb-watch.sh`.
+- **Prime 4 SD card slot (`/dev/mmcblk*`):** supported on both **XDJ-RX3** and **XDJ-XZ** (`device/type` in `SD`/`SDHC`/`SDXC` or non-`MMC` with `removable=1`; internal eMMC/boot/rpmb/system mounts are always excluded). External SD cards are always treated as removable and appear with `slot1_is_sd` / `slot2_is_sd` in `/tmp/dualboot_usb_state`. Safely unmount with:
+
+```bash
+sh /data/usb-watch.sh eject sd
+```
+
+If an audio track is currently open on the drive, `eng2rb` defers the `rbp` mount refresh until playback stops.
+
+---
+
+## Optional `Tratosca/rx3-toolkit` mod (XDJ-RX3 only)
+
+`install.sh` integrates [`Tratosca/rx3-toolkit`](https://github.com/Tratosca/rx3-toolkit) via `scripts/build-rx3-toolkit.sh` **strictly for XDJ-RX3 v1.20** — it is never copied into or preloaded inside the XDJ-XZ runtime.
+
+- **Build options (on Ubuntu VPS):** interactive `install.sh` asks on TTY (`1) Tylko stock XDJ-RX3` vs `2) XDJ-RX3 + Tratosca/rx3-toolkit`). Non-interactive builds enable it by default with `--optional` (missing `clang`/`lld` or network errors warn and still build stock XDJ-RX3/XZ). Flags: `--with-rx3-toolkit`, `--no-rx3-toolkit`, `--require-rx3-toolkit`, `--rx3-toolkit-src=DIR`.
+- **No `autoexec.bin` needed:** `build-rx3-toolkit.sh` compiles `librx3_core.so`, verifies ELF32 ARM EABI5 soft-float, rejects `bcmp` and `GLIBC_2.14+`/`__isoc23_`/`_time64`, and installs it as `assets/rx3toolkit.so` (+ `rx3toolkit.manifest`).
+- **Prime 4 compatibility:** `launch.sh` loads `/usr/lib/rx3toolkit.so` **after** `fbshim.so:audioshim.so:knobshim.so`, keeping Prime 4 display/touch, Master (CH 1–2) & Headphone (CH 3–4) routing (for Touch Cue), and Color FX/Beat FX controls intact. `usb-watch.sh` preserves top-level `RX3_STEMS/` and `RX3_RUNTIME/` directories read-only in its zero-write shadow overlay, and `launch.sh` bind-mounts a writable internal `/data/rx3-toolkit` directory (`RX3_TOOLKIT_RUNTIME=/data/rx3-toolkit`, `RX3_TOOLKIT_PLATFORM=prime4`).
+- **Honest limitation:** upstream `rx3-toolkit` currently targets USB-resident `RX3_RUNTIME/` writes; under our zero-write shadow overlay, reading `RX3_STEMS/` and `RX3_RUNTIME/settings.cfg` works without modifying your USB/SD, while direct writes back to the media return read-only (`EROFS`) unless upstream honors `RX3_TOOLKIT_RUNTIME`.
+- **Gig-safe toggle & auto-fallback:** disable anytime with `touch /data/rx3-toolkit.off` or `DUALBOOT_RX3_TOOLKIT=0` in `/data/enginex/rkb/profile`. If `rbp` exits non-zero within the first 8 s with `rx3toolkit.so` loaded, `launch.sh` saves `/data/rbp-p-rx3toolkit-crash.log` and automatically relaunches stock XDJ-RX3.
+
+---
+
+## On-screen HUD buttons (XDJ-RX3 & XDJ-XZ)
+
+Both **XDJ-RX3 (`1280×800`)** and **XDJ-XZ (`800×480`)** render a compact translucent pill bar (`scripts/shims/dualboot_hud.h`, injected into DirectFB `fbdev_rotate_primary` and hit-tested in `fbshim-tsc.c`):
+
+- **`USB1` / `SD1` / `USB2` / `SD2`** (removable media): **2-tap safe eject** (first tap arms amber `EJ?` for 4 s; second tap requests safe unmount via `/tmp/dualboot_eject_req`; tapping outside cancels).
+- **`INT` (padlock icon)**: Engine Prime 4 internal SATA drive — **double-locked** against accidental unmount (refused in both `fbshim-tsc.c` and `usb-watch.sh`, flashes amber `LOCK`).
+- **`+` (collapsible section drawer)**: opens a compact second row for XDJ-RX3/XZ sections without a dedicated Prime 4 hardware key — **`SRC`** (`k_source`), **`INFO`** (`k_info`), **`TAG`** (`k_taglist`), **`LNK`** (`k_link`), **`RB`** (`k_rekordbox`), and **`MIC`** (`k_mic`) — sent via `/tmp/dualboot_hud_cmd` → `knobshim2.c`. Tapping outside or picking a section closes the drawer.
+- **`SET` (gear icon)**: opens Pioneer's native **UTILITY / Settings** menu via `/tmp/dualboot_menu_req` → `knobshim2.c` (`k_menu` long-press) on **both XDJ-RX3 and XDJ-XZ**.
+- Configure in `/data/enginex/rkb/profile`: `DUALBOOT_HUD=1` (`0` to hide) and `DUALBOOT_HUD_POS=top-right` (`top-right`, `top-left`, or `bottom-right`).
 
 ---
 
 ## Repository layout
 
 ```text
-PrimeBox/
+DualBootDenonEngine/
 ├── README.md
 ├── index.html                 Full project guide (Polish)
 ├── install.sh                 Firmware/build/package pipeline
@@ -291,7 +349,7 @@ If you encounter a problem, include the device model, EngineX version, selected 
 
 ## Legal and licensing
 
-PrimeBox is an independent interoperability and preservation project. It is **not affiliated with, sponsored by or endorsed by** Pioneer DJ, AlphaTheta, Denon DJ or inMusic.
+DualBootDenonEngine is an independent interoperability and preservation project. It is **not affiliated with, sponsored by or endorsed by** Pioneer DJ, AlphaTheta, Denon DJ or inMusic.
 
 All product names and trademarks belong to their respective owners and are used only to identify compatible products. Compatibility does not imply authorization or endorsement by those companies.
 

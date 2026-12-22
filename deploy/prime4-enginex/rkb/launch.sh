@@ -58,9 +58,6 @@ else
     CHROOT_DIR="${CHROOT_DIR:-${RBX3_RUN:-/data/rbx3-run}}"
     RBP_BIN=$(pick_asset rbp-audio-rx3)
 fi
-if [ ! -e "$RBP_BIN" ]; then
-    RBP_BIN=$(pick_asset rbp-audio)
-fi
 export CHROOT_DIR
 
 # Hardware detection (JC11 = Prime 4)
@@ -129,7 +126,7 @@ kill_runtime_procs() {
         [ -r "$_pdir/cmdline" ] || continue
         _cmd="$(tr '\0' ' ' < "$_pdir/cmdline" 2>/dev/null || true)"
         case "$_cmd" in
-            *"/root/pdj/rbp"*|*"edb_streamd"*|*"/powerbtn"*)
+            *"/root/pdj/rbp"*|*"edb_streamd"*|*"/powerbtn"*|*"/eng2rb"*)
                 kill "$_sig" "$_pid" 2>/dev/null || true
                 ;;
             *"usb-watch"*)
@@ -143,14 +140,23 @@ kill_runtime_procs -9 1
 FIX_DEV=$(pick_asset fix-dev.sh)
 USB_WATCH=$(pick_asset usb-watch.sh)
 POWERBTN_BIN=$(pick_asset powerbtn)
+ENG2RB_BIN=$(pick_asset eng2rb)
 KNOB_SO=$(pick_asset knobshim2.so)
 AUDIO_SO=$(pick_asset audioshim.so)
 FB_SO=$(pick_asset fbshim-tsc.so)
 DFB_SO=$(pick_asset "libdirectfb_fbdev-rot16-$DUALBOOT_MODEL.so")
 if [ ! -e "$DFB_SO" ]; then
-    DFB_SO=$(pick_asset libdirectfb_fbdev-rot16.so)
+    DFB_GENERIC=$(pick_asset libdirectfb_fbdev-rot16.so)
+    if [ -e "$DFB_GENERIC" ]; then
+        log_line "WARN: model-specific $DFB_SO missing; falling back to generic $DFB_GENERIC (may fail if DirectFB ABI/.so version differs!)"
+        DFB_SO="$DFB_GENERIC"
+    fi
 fi
 
+if [ ! -e "$RBP_BIN" ]; then
+    log_line "ERROR: missing required runtime asset: $RBP_BIN (refusing to fall back to foreign rbp-audio inside $CHROOT_DIR! Rebuild with: sudo ./install.sh extracted/ --target=all --clean-build)" >&2
+    exit 1
+fi
 for req in "$FIX_DEV" "$USB_WATCH" "$RBP_BIN" "$KNOB_SO" "$AUDIO_SO" "$FB_SO" "$DFB_SO"; do
     if [ ! -e "$req" ]; then
         log_line "ERROR: missing required runtime asset: $req (triggering fallback to EngineX OS)" >&2
@@ -187,6 +193,40 @@ chmod 755 "$CHROOT_DIR/root/pdj/audioshim.so" "$CHROOT_DIR/usr/lib/audioshim.so"
 cp "$FB_SO" "$CHROOT_DIR/root/pdj/fbshim.so" && cp "$FB_SO" "$CHROOT_DIR/usr/lib/fbshim.so" || { log_line "ERROR: failed copying fbshim-tsc.so" >&2; exit 1; }
 chmod 755 "$CHROOT_DIR/root/pdj/fbshim.so" "$CHROOT_DIR/usr/lib/fbshim.so"
 
+# Optional Tratosca/rx3-toolkit runtime hook — STRICTLY XDJ-RX3 ONLY (NEVER XDJ-XZ).
+RX3_TOOLKIT_SO=""
+RX3_TOOLKIT_ENABLED=0
+RX3_TOOLKIT_OFF_FILE="${RX3_TOOLKIT_OFF_FILE:-/data/rx3-toolkit.off}"
+if [ "$DUALBOOT_MODEL" = "rx3" ]; then
+    RX3_TOOLKIT_CAND=$(pick_asset rx3toolkit.so)
+    if [ "${DUALBOOT_RX3_TOOLKIT:-1}" = "0" ] || [ -e "$RX3_TOOLKIT_OFF_FILE" ]; then
+        log_line "rx3-toolkit disabled (DUALBOOT_RX3_TOOLKIT=${DUALBOOT_RX3_TOOLKIT:-1}, off_file=$RX3_TOOLKIT_OFF_FILE)"
+        rm -f "$CHROOT_DIR/root/pdj/rx3toolkit.so" "$CHROOT_DIR/usr/lib/rx3toolkit.so"
+    elif [ -f "$RX3_TOOLKIT_CAND" ]; then
+        if cp "$RX3_TOOLKIT_CAND" "$CHROOT_DIR/root/pdj/rx3toolkit.so" && \
+           cp "$RX3_TOOLKIT_CAND" "$CHROOT_DIR/usr/lib/rx3toolkit.so"; then
+            chmod 755 "$CHROOT_DIR/root/pdj/rx3toolkit.so" "$CHROOT_DIR/usr/lib/rx3toolkit.so"
+            RX3_TOOLKIT_SO="/usr/lib/rx3toolkit.so"
+            RX3_TOOLKIT_ENABLED=1
+            # Writable internal Prime 4 runtime dir (keeps user USB/SD drives 100% zero-write)
+            mkdir -p /data/rx3-toolkit "$CHROOT_DIR/data/rx3-toolkit" "$CHROOT_DIR/tmp/rx3-toolkit" 2>/dev/null || true
+            if [ -d /data/rx3-toolkit ] && ! mountpoint -q "$CHROOT_DIR/data/rx3-toolkit" 2>/dev/null; then
+                mount --bind /data/rx3-toolkit "$CHROOT_DIR/data/rx3-toolkit" 2>/dev/null || true
+            fi
+            log_line "rx3-toolkit enabled for XDJ-RX3 ($RX3_TOOLKIT_CAND -> /usr/lib/rx3toolkit.so)"
+        else
+            log_line "WARN: failed copying rx3toolkit.so — continuing with stock XDJ-RX3"
+            rm -f "$CHROOT_DIR/root/pdj/rx3toolkit.so" "$CHROOT_DIR/usr/lib/rx3toolkit.so"
+        fi
+    else
+        log_line "rx3-toolkit not installed (rx3toolkit.so absent) — running stock XDJ-RX3"
+        rm -f "$CHROOT_DIR/root/pdj/rx3toolkit.so" "$CHROOT_DIR/usr/lib/rx3toolkit.so"
+    fi
+else
+    # Safety guarantee: never leave or preload rx3-toolkit inside XDJ-XZ chroot
+    rm -f "$CHROOT_DIR/root/pdj/rx3toolkit.so" "$CHROOT_DIR/usr/lib/rx3toolkit.so"
+fi
+
 DFB_SYS_DIR=""
 for d in "$CHROOT_DIR"/usr/lib/directfb-1.4-*/systems; do
     [ -d "$d" ] && DFB_SYS_DIR="$d" && break
@@ -207,20 +247,35 @@ if [ -f "$DFB_GFX_DIR/libdirectfb_gal.so" ]; then
     mv -f "$DFB_GFX_DIR/libdirectfb_gal.so" "$DFB_GFX_DIR/libdirectfb_gal.so.disabled"
     log_line "Disabled Vivante gfxdriver: $DFB_GFX_DIR/libdirectfb_gal.so.disabled"
 fi
-log_line "DirectFB module installed: $DFB_SYS_DIR/libdirectfb_fbdev.so (from $DFB_SO)"
+if command -v readelf >/dev/null 2>&1; then
+    _dfb_needed="$(readelf -d "$DFB_SYS_DIR/libdirectfb_fbdev.so" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p' | tr '\n' ' ')"
+    log_line "DirectFB module installed: $DFB_SYS_DIR/libdirectfb_fbdev.so (from $DFB_SO; NEEDED: ${_dfb_needed:-unknown})"
+    for _need in $_dfb_needed; do
+        if [ ! -e "$CHROOT_DIR/lib/$_need" ] && [ ! -e "$CHROOT_DIR/usr/lib/$_need" ]; then
+            log_line "WARN: DirectFB module requires '$_need', missing in $CHROOT_DIR/lib or usr/lib!"
+        fi
+    done
+else
+    log_line "DirectFB module installed: $DFB_SYS_DIR/libdirectfb_fbdev.so (from $DFB_SO)"
+fi
 
-rm -f /tmp/guard_LocalDBServer /tmp/req_LocalDBServer /tmp/knobshim.log /tmp/audioshim.log /tmp/fbshim-tsc.log /tmp/dfbdig*.log /tmp/rot_surface.dump
+rm -f /tmp/guard_LocalDBServer /tmp/req_LocalDBServer /tmp/knobshim.log /tmp/audioshim.log /tmp/fbshim-tsc.log /tmp/rx3-toolkit.log /tmp/dfbdig*.log /tmp/rot_surface.dump /tmp/dualboot_hud_ui /tmp/dualboot_menu_req /tmp/dualboot_hud_cmd
 rm -f /data/rbp-p.log /data/edb_d.log
 
 export EDB_BIN=/usr/bin
-chroot "$CHROOT_DIR" /lib/ld-linux.so.3 /usr/bin/edb_streamd >/data/edb_d.log 2>&1 &
-EDB_PID=$!
-sleep 1
-if ! kill -0 "$EDB_PID" 2>/dev/null; then
-    log_line "WARN: edb_streamd exited early (see /data/edb_d.log)"
-    tail -n 10 /data/edb_d.log >> "$LAUNCH_LOG" 2>/dev/null || true
+EDB_PID=""
+if [ ! -x "$CHROOT_DIR/usr/bin/edb_streamd" ]; then
+    log_line "WARN: $CHROOT_DIR/usr/bin/edb_streamd missing or not executable — USB/DB loading may fail"
 else
-    log_line "edb_streamd running (pid=$EDB_PID)"
+    chroot "$CHROOT_DIR" /lib/ld-linux.so.3 /usr/bin/edb_streamd >/data/edb_d.log 2>&1 &
+    EDB_PID=$!
+    sleep 1
+    if ! kill -0 "$EDB_PID" 2>/dev/null; then
+        log_line "WARN: edb_streamd exited early (see /data/edb_d.log)"
+        tail -n 10 /data/edb_d.log >> "$LAUNCH_LOG" 2>/dev/null || true
+    else
+        log_line "edb_streamd running (pid=$EDB_PID)"
+    fi
 fi
 
 sh "$USB_WATCH" stop >/dev/null 2>&1 || true
@@ -254,6 +309,9 @@ cleanup() {
         mountpoint -q "$CHROOT_DIR/media/$s/sda1" && { umount "$CHROOT_DIR/media/$s/sda1" 2>/dev/null || umount -l "$CHROOT_DIR/media/$s/sda1" 2>/dev/null || true; }
         mountpoint -q "/media/$s/sda1" && { umount "/media/$s/sda1" 2>/dev/null || umount -l "/media/$s/sda1" 2>/dev/null || true; }
     done
+    if mountpoint -q "$CHROOT_DIR/data/rx3-toolkit" 2>/dev/null; then
+        umount "$CHROOT_DIR/data/rx3-toolkit" 2>/dev/null || umount -l "$CHROOT_DIR/data/rx3-toolkit" 2>/dev/null || true
+    fi
     systemctl start edisksd.service 2>/dev/null || true
 }
 
@@ -274,23 +332,40 @@ case "${DUALBOOT_AUTOIP:-auto}" in
         ;;
 esac
 
-chroot "$CHROOT_DIR" env \
-    HOME=/root \
-    DUALBOOT_MODEL="$DUALBOOT_MODEL" \
-    DUALBOOT_DEVICE="$DUALBOOT_DEVICE" \
-    DFB_ROTATE="$DFB_ROTATE" \
-    DFB_CONVERT_32="$DFB_CONVERT_32" \
-    DFB_SCALE_MODE="$DFB_SCALE_MODE" \
-    DFBARGS="${DFBARGS:-system=fbdev,no-vt,no-cursor,no-hardware,disable-module=gal}" \
-    AUDIOSHIM_MIX_DECKS="$AUDIOSHIM_MIX_DECKS" \
-    JOG_PPR="${JOG_PPR:-512}" \
-    JOG_VERBOSE="${JOG_VERBOSE:-0}" \
-    TEMPO_VERBOSE="${TEMPO_VERBOSE:-0}" \
-    TOUCH_VERBOSE="${TOUCH_VERBOSE:-1}" \
-    LD_PRELOAD=/usr/lib/fbshim.so:/usr/lib/audioshim.so:/usr/lib/knobshim.so \
-    /lib/ld-linux.so.3 /root/pdj/rbp $RBP_NET_FLAG </dev/null >/data/rbp-p.log 2>&1 &
-RBP_PID=$!
-log_line "launched rbp (pid=$RBP_PID, net_flag=${RBP_NET_FLAG:-autoip})"
+BASE_LD_PRELOAD="/usr/lib/fbshim.so:/usr/lib/audioshim.so:/usr/lib/knobshim.so"
+if [ "$DUALBOOT_MODEL" = "rx3" ] && [ "$RX3_TOOLKIT_ENABLED" -eq 1 ] && [ -n "$RX3_TOOLKIT_SO" ]; then
+    ACTIVE_LD_PRELOAD="${BASE_LD_PRELOAD}:${RX3_TOOLKIT_SO}"
+else
+    ACTIVE_LD_PRELOAD="$BASE_LD_PRELOAD"
+fi
+
+start_rbp_proc() {
+    _preload="$1"
+    chroot "$CHROOT_DIR" env \
+        HOME=/root \
+        DUALBOOT_MODEL="$DUALBOOT_MODEL" \
+        DUALBOOT_DEVICE="$DUALBOOT_DEVICE" \
+        DFB_ROTATE="$DFB_ROTATE" \
+        DFB_CONVERT_32="$DFB_CONVERT_32" \
+        DFB_SCALE_MODE="$DFB_SCALE_MODE" \
+        DFBARGS="${DFBARGS:-system=fbdev,no-vt,no-cursor,no-hardware,disable-module=gal}" \
+        AUDIOSHIM_MIX_DECKS="$AUDIOSHIM_MIX_DECKS" \
+        DUALBOOT_HUD="${DUALBOOT_HUD:-1}" \
+        DUALBOOT_HUD_POS="${DUALBOOT_HUD_POS:-top-right}" \
+        JOG_PPR="${JOG_PPR:-512}" \
+        JOG_VERBOSE="${JOG_VERBOSE:-0}" \
+        TEMPO_VERBOSE="${TEMPO_VERBOSE:-0}" \
+        TOUCH_VERBOSE="${TOUCH_VERBOSE:-1}" \
+        RX3_TOOLKIT_PLATFORM="prime4" \
+        RX3_TOOLKIT_RUNTIME="/data/rx3-toolkit" \
+        LD_PRELOAD="$_preload" \
+        /lib/ld-linux.so.3 /root/pdj/rbp $RBP_NET_FLAG </dev/null >/data/rbp-p.log 2>&1 &
+    RBP_PID=$!
+}
+
+RBP_START_TS=$(date +%s 2>/dev/null || echo 0)
+start_rbp_proc "$ACTIVE_LD_PRELOAD"
+log_line "launched rbp (pid=$RBP_PID, net_flag=${RBP_NET_FLAG:-autoip}, ld_preload=$ACTIVE_LD_PRELOAD)"
 
 # Start rear KEY_POWER button clean-shutdown watcher (Prime 4 / Prime GO)
 POWERBTN_PID=""
@@ -301,16 +376,19 @@ if [ -x "$POWERBTN_BIN" ]; then
 fi
 
 # Wait briefly for udev_usb1 FIFO to open, then start usb-watch
-for _ in $(seq 1 30); do
-    kill -0 "$RBP_PID" 2>/dev/null || break
-    if ls -l "/proc/$RBP_PID/fd" 2>/dev/null | grep -q udev_usb1; then
-        break
-    fi
-    sleep 0.5
-done
+wait_for_rbp_fifo() {
+    for _ in $(seq 1 30); do
+        kill -0 "$RBP_PID" 2>/dev/null || break
+        if ls -l "/proc/$RBP_PID/fd" 2>/dev/null | grep -q udev_usb1; then
+            break
+        fi
+        sleep 0.5
+    done
+}
+wait_for_rbp_fifo
 
 if kill -0 "$RBP_PID" 2>/dev/null; then
-    CHROOT_DIR="$CHROOT_DIR" DUALBOOT_MODEL="$DUALBOOT_MODEL" sh "$USB_WATCH" start >/dev/null 2>&1 || true
+    CHROOT_DIR="$CHROOT_DIR" DUALBOOT_MODEL="$DUALBOOT_MODEL" ENG2RB_BIN="$ENG2RB_BIN" sh "$USB_WATCH" start >/dev/null 2>&1 || true
     log_line "rbp alive; usb-watch started for chroot=$CHROOT_DIR"
 else
     log_line "ERROR: rbp exited during startup before opening udev_usb1"
@@ -319,6 +397,30 @@ fi
 # Foreground wait while rbp stays alive
 RC=0
 wait "$RBP_PID" || RC=$?
+
+# Gig-safe automatic fallback: if XDJ-RX3 rbp exits early with rx3-toolkit enabled,
+# retry once immediately WITHOUT rx3toolkit.so so the gig is never killed.
+RBP_END_TS=$(date +%s 2>/dev/null || echo 0)
+RBP_UPTIME=$((RBP_END_TS - RBP_START_TS))
+BOOT_GRACE="${RX3_TOOLKIT_BOOT_GRACE:-8}"
+if [ "$STOPPING" -eq 0 ] && [ "$RC" -ne 0 ] && \
+   [ "$DUALBOOT_MODEL" = "rx3" ] && [ "$RX3_TOOLKIT_ENABLED" -eq 1 ] && \
+   [ "${DUALBOOT_RX3_TOOLKIT_AUTO_FALLBACK:-1}" != "0" ] && \
+   [ "$RBP_UPTIME" -le "$BOOT_GRACE" ]; then
+    log_line "WARN: rbp exited early (code=$RC after ${RBP_UPTIME}s) with rx3-toolkit enabled — falling back to stock XDJ-RX3 without rx3toolkit.so"
+    cp -f /data/rbp-p.log /data/rbp-p-rx3toolkit-crash.log 2>/dev/null || true
+    RX3_TOOLKIT_ENABLED=0
+    start_rbp_proc "$BASE_LD_PRELOAD"
+    log_line "relaunched stock XDJ-RX3 rbp (pid=$RBP_PID, ld_preload=$BASE_LD_PRELOAD)"
+    wait_for_rbp_fifo
+    if kill -0 "$RBP_PID" 2>/dev/null; then
+        CHROOT_DIR="$CHROOT_DIR" DUALBOOT_MODEL="$DUALBOOT_MODEL" ENG2RB_BIN="$ENG2RB_BIN" sh "$USB_WATCH" start >/dev/null 2>&1 || true
+        log_line "fallback stock XDJ-RX3 alive; usb-watch ensured for chroot=$CHROOT_DIR"
+    fi
+    RC=0
+    wait "$RBP_PID" || RC=$?
+fi
+
 if [ "$STOPPING" -eq 1 ]; then
     RC=0
 fi
@@ -329,6 +431,18 @@ if [ "$RC" -ne 0 ]; then
         tail -n 30 /data/rbp-p.log 2>/dev/null || true
         echo "--- tail /data/edb_d.log ---"
         tail -n 15 /data/edb_d.log 2>/dev/null || true
+        echo "--- tail /tmp/dfbdig.log ---"
+        tail -n 20 /tmp/dfbdig.log 2>/dev/null || true
+        echo "--- tail /tmp/knobshim.log ---"
+        tail -n 20 /tmp/knobshim.log 2>/dev/null || true
+        echo "--- tail /tmp/audioshim.log ---"
+        tail -n 20 /tmp/audioshim.log 2>/dev/null || true
+        echo "--- tail /tmp/fbshim-tsc.log ---"
+        tail -n 20 /tmp/fbshim-tsc.log 2>/dev/null || true
+        if [ -f /tmp/rx3-toolkit.log ]; then
+            echo "--- tail /tmp/rx3-toolkit.log ---"
+            tail -n 20 /tmp/rx3-toolkit.log 2>/dev/null || true
+        fi
     } >> "$LAUNCH_LOG" 2>/dev/null || true
 else
     log_line "launch.sh exiting cleanly (code=0)"

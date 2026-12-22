@@ -23,9 +23,13 @@
 #   --skip-key       Download & unzip firmware zip(s) only (skip GPL & build)
 #   --key-only       Extract AES key(s) from GPL archive only (skip build)
 #   --force-key      Re-download GPL archives even if key file exists
-#   --clean-build    Clean stale build outputs (.cache/directfb-build, deploy/, DOWGRANIA/) before rebuilding
-#   --keep-gpl-tmp   Keep temporary unpacked GPL files in <output-dir>/.gpl-tmp-<model>
-#   -h, --help       Show this help
+#   --with-rx3-toolkit    Build Tratosca/rx3-toolkit hook for XDJ-RX3 ONLY (default for rx3/all)
+#   --no-rx3-toolkit      Skip building Tratosca/rx3-toolkit (stock XDJ-RX3)
+#   --require-rx3-toolkit Fail build if rx3-toolkit cannot be built (default: warn & continue)
+#   --rx3-toolkit-src=DIR Use existing local Tratosca/rx3-toolkit clone instead of cloning
+#   --clean-build         Clean stale build outputs (.cache/directfb-build, deploy/, DOWGRANIA/) before rebuilding
+#   --keep-gpl-tmp        Keep temporary unpacked GPL files in <output-dir>/.gpl-tmp-<model>
+#   -h, --help            Show this help
 set -eu
 
 GPL_PAGE_URL="https://www.pioneerdj.com/en/support/open-source-code-distribution/gnu-open-source-license/"
@@ -55,18 +59,26 @@ SKIP_BUILD=0
 FORCE_KEY=0
 CLEAN_BUILD=0
 KEEP_GPL_TMP=0
+WITH_RX3_TOOLKIT=1
+RX3_TOOLKIT_EXPLICIT=0
+REQUIRE_RX3_TOOLKIT=0
+RX3_TOOLKIT_SRC_OPT=""
 
 for arg in "$@"; do
     case "$arg" in
-        --target=*)     TARGET="${arg#*=}" ;;
+        --target=*)          TARGET="${arg#*=}" ;;
         --download-only|--skip-build) SKIP_BUILD=1 ;;
-        --skip-key)     SKIP_KEY=1; SKIP_BUILD=1 ;;
-        --key-only)     SKIP_FW=1; SKIP_BUILD=1 ;;
-        --force-key)    FORCE_KEY=1 ;;
-        --clean-build)  CLEAN_BUILD=1 ;;
-        --keep-gpl-tmp) KEEP_GPL_TMP=1 ;;
+        --skip-key)          SKIP_KEY=1; SKIP_BUILD=1 ;;
+        --key-only)          SKIP_FW=1; SKIP_BUILD=1 ;;
+        --force-key)         FORCE_KEY=1 ;;
+        --with-rx3-toolkit)  WITH_RX3_TOOLKIT=1; RX3_TOOLKIT_EXPLICIT=1 ;;
+        --no-rx3-toolkit)    WITH_RX3_TOOLKIT=0; RX3_TOOLKIT_EXPLICIT=1 ;;
+        --require-rx3-toolkit) WITH_RX3_TOOLKIT=1; REQUIRE_RX3_TOOLKIT=1; RX3_TOOLKIT_EXPLICIT=1 ;;
+        --rx3-toolkit-src=*) WITH_RX3_TOOLKIT=1; RX3_TOOLKIT_SRC_OPT="${arg#*=}"; RX3_TOOLKIT_EXPLICIT=1 ;;
+        --clean-build)       CLEAN_BUILD=1 ;;
+        --keep-gpl-tmp)      KEEP_GPL_TMP=1 ;;
         -h|--help)
-            sed -n '2,27p' "$0" | sed 's/^# \?//'
+            sed -n '2,32p' "$0" | sed 's/^# \?//'
             exit 0
             ;;
         -*)
@@ -111,6 +123,25 @@ case "$TARGET" in
         exit 2
         ;;
 esac
+
+# Interactive prompt asking whether to install stock XDJ-RX3 only or add Tratosca/rx3-toolkit (XDJ-RX3 ONLY)
+if [ "$SKIP_BUILD" -eq 0 ] && [ "$RX3_TOOLKIT_EXPLICIT" -eq 0 ] && [ -t 0 ]; then
+    case "$TARGET" in
+        rx3|all)
+            echo
+            echo "Wersja XDJ-RX3 (Tratosca/rx3-toolkit dziala WYLACZNIE na XDJ-RX3):"
+            echo "  1) Tylko stock XDJ-RX3"
+            echo "  2) XDJ-RX3 + Tratosca/rx3-toolkit (Stems, Touch Cue, FX Freq, Key Shift, Samples)"
+            printf "Wybor [1-2, domyslnie 2]: "
+            read -r RX3_TK_ANS || RX3_TK_ANS="2"
+            case "$RX3_TK_ANS" in
+                1|stock|STOCK|n|N|nie|NIE|no|NO) WITH_RX3_TOOLKIT=0 ;;
+                ""|2|t|T|tak|TAK|y|Y|yes|YES)    WITH_RX3_TOOLKIT=1 ;;
+                *) echo "!! nieznany wybor '$RX3_TK_ANS' — domyslnie 2 (XDJ-RX3 + rx3-toolkit)" >&2; WITH_RX3_TOOLKIT=1 ;;
+            esac
+            ;;
+    esac
+fi
 
 mkdir -p "$DEST"
 DEST="$(CDPATH= cd -- "$DEST" && pwd)"
@@ -171,13 +202,23 @@ verify_repo_patches() {
     check_file_marker "scripts/shims/powerbtn.c" "KEY_POWER" "rear power button daemon"
     check_file_marker "scripts/shims/knobshim2.c" "request_usb_eject" "Media Eject button handler"
     check_file_marker "scripts/shims/knobshim2.c" "dualboot_eject_req" "safe eject IPC"
+    check_file_marker "scripts/shims/knobshim2.c" "poll_hud_menu_req" "on-screen Settings/Utility button IPC (RX3+XZ)"
+    check_file_marker "scripts/shims/dualboot_hud.h" "db_hud_draw" "shared on-screen HUD overlay (eject+lock+settings, RX3+XZ)"
     check_file_marker "scripts/shims/fbshim-tsc.c" "BTN_TOUCH" "touchscreen BTN_TOUCH fallback"
+    check_file_marker "scripts/shims/fbshim-tsc.c" "hud_handle_touch_down" "on-screen HUD touch handler (RX3+XZ)"
     check_file_marker "scripts/shims/fbshim-tsc.c" "raw_ev" "touchscreen raw event diagnostics"
+    check_file_marker "scripts/shims/eng2rb.c" "--out-root" "eng2rb zero-write shadow mode"
+    check_file_marker "scripts/shims/eng2rb_rb.h" "pdb_read_db" "eng2rb read-only Rekordbox parser for merge"
     check_file_marker "scripts/device/usb-watch.sh" "dualboot_ejected" "dual-slot USB/SD + safe eject watcher"
+    check_file_marker "scripts/device/usb-watch.sh" "apply_shadow_mount" "usb-watch zero-write overlay/bind shadow mount"
+    check_file_marker "scripts/device/usb-watch.sh" "is_sd_card" "Prime 4 SD/SDHC/SDXC card slot support"
     check_file_marker "scripts/device/usb-watch.sh" "timeout_mode" "BusyBox timeout compatibility"
     check_file_marker "scripts/device/enginex-rkb/launch.sh" "powerbtn" "powerbtn launcher hook"
+    check_file_marker "scripts/device/enginex-rkb/launch.sh" "ENG2RB_BIN" "eng2rb launcher hook"
+    check_file_marker "scripts/device/enginex-rkb/launch.sh" "rx3toolkit.so" "XDJ-RX3-only rx3-toolkit launcher gate"
     check_file_marker "scripts/device/enginex-rkb/launch.sh" 'DFB_ROTATE="right"' "Prime 4 portrait rotation (right/270)"
     check_file_marker "scripts/device/enginex-rkb/stop.sh" "powerbtn" "powerbtn stop hook"
+    check_file_marker "scripts/build-rx3-toolkit.sh" "librx3_core.so" "rx3-toolkit ARM32 builder script"
     if [ "$PATCH_FAIL" -ne 0 ]; then
         echo "!! Repo files are out of date. Sync the latest repository files before running ./install.sh." >&2
         exit 1
@@ -188,11 +229,15 @@ verify_repo_patches() {
 verify_built_bundle() {
     ASSETS_DIR="$REPO_ROOT/deploy/prime4-enginex/rkb/assets"
     [ -d "$ASSETS_DIR" ] || { echo "!! missing $ASSETS_DIR after build" >&2; exit 1; }
-    for req in fix-dev.sh usb-watch.sh powerbtn knobshim2.so audioshim.so fbshim-tsc.so; do
+    for req in fix-dev.sh usb-watch.sh powerbtn eng2rb knobshim2.so audioshim.so fbshim-tsc.so; do
         [ -f "$ASSETS_DIR/$req" ] || { echo "!! missing built asset: $ASSETS_DIR/$req" >&2; exit 1; }
     done
     grep -q 'dualboot_ejected' "$ASSETS_DIR/usb-watch.sh" 2>/dev/null || {
         echo "!! built usb-watch.sh is stale (missing dualboot_ejected)" >&2
+        exit 1
+    }
+    grep -q 'is_sd_card' "$ASSETS_DIR/usb-watch.sh" 2>/dev/null || {
+        echo "!! built usb-watch.sh is stale (missing is_sd_card)" >&2
         exit 1
     }
     DFB_FOUND=0
@@ -214,12 +259,15 @@ PY
     done
     [ "$DFB_FOUND" -eq 1 ] || { echo "!! no libdirectfb_fbdev-rot16*.so found in $ASSETS_DIR" >&2; exit 1; }
     echo "[+] verified fresh build assets:"
-    for af in "$ASSETS_DIR/powerbtn" "$ASSETS_DIR/knobshim2.so" "$ASSETS_DIR/fbshim-tsc.so" "$ASSETS_DIR/usb-watch.sh" "$ASSETS_DIR"/libdirectfb_fbdev-rot16*.so; do
+    for af in "$ASSETS_DIR/powerbtn" "$ASSETS_DIR/eng2rb" "$ASSETS_DIR/knobshim2.so" "$ASSETS_DIR/fbshim-tsc.so" "$ASSETS_DIR/rx3toolkit.so" "$ASSETS_DIR/usb-watch.sh" "$ASSETS_DIR"/libdirectfb_fbdev-rot16*.so; do
         [ -f "$af" ] || continue
         sz="$(wc -c < "$af" | tr -d ' ')"
         h="$(sha256sum "$af" 2>/dev/null | awk '{print substr($1,1,12)}')"
         printf '    [OK] %-34s %8s B  sha256:%s\n' "$(basename "$af")" "$sz" "${h:-n/a}"
     done
+    if [ -n "$RX3_ROOTFS_READY" ] && [ ! -f "$ASSETS_DIR/rx3toolkit.so" ]; then
+        echo "    [INFO] rx3toolkit.so not bundled (XDJ-RX3 will run stock; use --with-rx3-toolkit with clang+lld)"
+    fi
 }
 
 verify_repo_patches
@@ -701,13 +749,17 @@ if [ "$SKIP_BUILD" -eq 0 ] && { [ -n "$XZ_ROOTFS_READY" ] || [ -n "$RX3_ROOTFS_R
     fi
 
     if [ "$CLEAN_BUILD" -eq 1 ]; then
-        echo "[+] --clean-build: clearing stale build caches (deploy/, DOWGRANIA/, .cache/directfb-build, .cache/libdirectfb_fbdev*.so)..."
+        if [ "$TARGET" = "rx3" ] || [ "$TARGET" = "xz" ]; then
+            echo "!! UWAGA: --clean-build z --target=$TARGET usuwa deploy/ i DOWGRANIA/ oraz pomija drugi model!" >&2
+            echo "   Aby zbudowac i spakowac JEDNOCZESNIE XDJ-RX3 i XDJ-XZ, uzyj: --target=all --clean-build" >&2
+        fi
+        echo "[+] --clean-build: clearing stale build caches (deploy/, DOWGRANIA/, .cache/directfb-build*, .cache/libdirectfb_fbdev*.so)..."
         rm -rf "$REPO_ROOT/deploy/prime4" "$REPO_ROOT/deploy/prime4-enginex" "$REPO_ROOT/DOWGRANIA" \
-               "$REPO_ROOT/.cache/directfb-build" "$REPO_ROOT/.cache/libdirectfb_fbdev"*.so
+               "$REPO_ROOT/.cache/directfb-build"* "$REPO_ROOT/.cache/libdirectfb_fbdev"*.so
         make -s -C "$REPO_ROOT/scripts/shims" clean 2>/dev/null || true
     else
-        # Always drop stale DirectFB work tree and cached .so so updated diffs always rebuild cleanly
-        rm -rf "$REPO_ROOT/.cache/directfb-build" "$REPO_ROOT/.cache/libdirectfb_fbdev"*.so
+        # Always drop stale DirectFB work trees and cached .so so updated diffs always rebuild cleanly
+        rm -rf "$REPO_ROOT/.cache/directfb-build"* "$REPO_ROOT/.cache/libdirectfb_fbdev"*.so
     fi
 
     if [ ! -f "$REPO_ROOT/.cache/directfb-1.4.0/autogen.sh" ] && command -v git >/dev/null 2>&1; then
@@ -728,6 +780,22 @@ if [ "$SKIP_BUILD" -eq 0 ] && { [ -n "$XZ_ROOTFS_READY" ] || [ -n "$RX3_ROOTFS_R
     BUILD_ARGS=""
     [ -n "$XZ_ROOTFS_READY" ]  && BUILD_ARGS="$BUILD_ARGS --xz=$XZ_ROOTFS_READY"
     [ -n "$RX3_ROOTFS_READY" ] && BUILD_ARGS="$BUILD_ARGS --rx3=$RX3_ROOTFS_READY"
+
+    # Build optional Tratosca/rx3-toolkit hook strictly for XDJ-RX3 (never for XDJ-XZ)
+    if [ "$WITH_RX3_TOOLKIT" -eq 1 ] && [ -n "$RX3_ROOTFS_READY" ]; then
+        echo "[+] building Tratosca/rx3-toolkit hook (XDJ-RX3 ONLY — ignored on XDJ-XZ)..."
+        RX3_TK_ARGS="--install-deps"
+        [ "$REQUIRE_RX3_TOOLKIT" -eq 0 ] && RX3_TK_ARGS="$RX3_TK_ARGS --optional"
+        [ -n "$RX3_TOOLKIT_SRC_OPT" ] && RX3_TK_ARGS="$RX3_TK_ARGS --src=$RX3_TOOLKIT_SRC_OPT"
+        # shellcheck disable=SC2086
+        "$REPO_ROOT/scripts/build-rx3-toolkit.sh" $RX3_TK_ARGS
+    elif [ -n "$RX3_ROOTFS_READY" ]; then
+        echo "[=] skipping rx3-toolkit (--no-rx3-toolkit); XDJ-RX3 will run stock"
+        rm -f "$REPO_ROOT/deploy/prime4/rx3toolkit.so" "$REPO_ROOT/deploy/prime4/rx3toolkit.manifest"
+    else
+        echo "[=] target is XDJ-XZ only — rx3-toolkit strictly skipped"
+        rm -f "$REPO_ROOT/deploy/prime4/rx3toolkit.so" "$REPO_ROOT/deploy/prime4/rx3toolkit.manifest"
+    fi
 
     echo "[+] compiling shims, patched rbp-audio, DirectFB & packaging EngineX bundle..."
     # shellcheck disable=SC2086
@@ -753,7 +821,9 @@ if package_dowgrania; then
 =========================================================================
 GOTOWE. Folder DOWGRANIA/ zawiera swiezo skompilowany i zweryfikowany
 komplet plikow na Denon Prime 4 (DirectFB SetRegion#+primaryUpdateRegion#,
-powerbtn, USB/SD dual-slot + Eject, dotyk BTN_TOUCH + diagnoza raw_ev).
+powerbtn, eng2rb zero-write shadow — zero zapisu na USB/SD + automatyczne
+laczenie playlist Rekordbox i Engine DJ, USB/SD dual-slot + eject sd,
+opcjonalny mod Tratosca/rx3-toolkit WYLACZNIE dla XDJ-RX3 z auto-fallback).
 
 Przed wgraniem na czysto (NA PRIME 4 przez SSH) — bezpiecznie odmontuj
 stare bind-mounty zanim usuniesz katalogi:
