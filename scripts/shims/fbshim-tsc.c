@@ -213,9 +213,13 @@ static int  g_scale_fit = 1;
 static int  g_model_inited = 0;
 static int  g_touch_verbose = 0;
 
-/* Optional calibration overrides for XDJ-XZ ADC space */
+/* Optional calibration overrides for XDJ-XZ / XDJ-RX3 ADC space (from rbp defaultFactor) */
 static int  g_xz_ak_minx = 824, g_xz_ak_spanx = 3208, g_xz_ak_miny = 925, g_xz_ak_spany = 3056;
 static int  g_xz_tsc_minx = 77, g_xz_tsc_spanx = 3900, g_xz_tsc_miny = 90, g_xz_tsc_spany = 3864;
+/* XDJ-RX3 v1.20 defaultFactor @ 0x026861d8:
+ *   invertX=1 minX=37 stepX=994 spanX=3976; invertY=0 minY=72 stepY=964 spanY=3856.
+ *   Use 41..4013 and 74..3924 so every pixel stays strictly > minX/minY and maps 1:1. */
+static int  g_rx3_minx = 41, g_rx3_spanx = 3972, g_rx3_miny = 74, g_rx3_spany = 3850;
 
 #define MAX_TOUCH_CLIENTS 8
 
@@ -411,6 +415,10 @@ static void init_touch_geometry(void)
     g_xz_tsc_spanx = env_int_default("TOUCH_CALIB_SPAN_X", g_xz_tsc_spanx);
     g_xz_tsc_miny  = env_int_default("TOUCH_CALIB_MIN_Y", g_xz_tsc_miny);
     g_xz_tsc_spany = env_int_default("TOUCH_CALIB_SPAN_Y", g_xz_tsc_spany);
+    g_rx3_minx     = env_int_default("TOUCH_CALIB_MIN_X", g_rx3_minx);
+    g_rx3_spanx    = env_int_default("TOUCH_CALIB_SPAN_X", g_rx3_spanx);
+    g_rx3_miny     = env_int_default("TOUCH_CALIB_MIN_Y", g_rx3_miny);
+    g_rx3_spany    = env_int_default("TOUCH_CALIB_SPAN_Y", g_rx3_spany);
 }
 
 static int name_looks_like_touch(const char *name)
@@ -661,7 +669,8 @@ static void transform(int rx, int ry, int *lx, int *ly)
      * XDJ-XZ v1.26 (ak4187, ti_tsc_=0): invertX=1 minX=822 spanX=3212; invertY=0 minY=923 spanY=3060
      *   commRxDataProc requires raw_x > 822 and raw_y > 923 to register press.
      * XDJ-XZ v1.26 (tsc2007, ti_tsc_=1): invertX=1 minX=75 spanX=3904; invertY=0 minY=88 spanY=3868
-     * XDJ-RX3 v1.20: 1280x800, invertX=1, 1:1 range. */
+     * XDJ-RX3 v1.20 (defaultFactor @ 0x026861d8): invertX=1 minX=37 spanX=3976; invertY=0 minY=72 spanY=3856
+     *   commRxDataProc drops any packet with raw_x <= 37 or raw_y <= 72 and divides by spanX/spanY! */
     int out_x, out_y;
     if (g_is_xz || g_opened_ak) {
         if (g_opened_ak) {
@@ -672,10 +681,8 @@ static void transform(int rx, int ry, int *lx, int *ly)
             out_y = g_xz_tsc_miny + ((screen_y * g_xz_tsc_spany) / (g_log_h - 1));
         }
     } else {
-        out_x = (g_log_w - 1) - screen_x;
-        out_y = screen_y;
-        if (out_x < 0) out_x = 0; else if (out_x >= g_log_w) out_x = g_log_w - 1;
-        if (out_y < 0) out_y = 0; else if (out_y >= g_log_h) out_y = g_log_h - 1;
+        out_x = g_rx3_minx + (((g_log_w - 1 - screen_x) * g_rx3_spanx) / (g_log_w - 1));
+        out_y = g_rx3_miny + ((screen_y * g_rx3_spany) / (g_log_h - 1));
     }
 
     *lx = out_x;
@@ -899,14 +906,19 @@ static void ensure_reader_locked(void)
         return;
     }
     reader_started = 1;
-    tlog("fbshim-tsc: ready model=%s dev=%s (%s) abs=[%d..%d]x[%d..%d] phys=%dx%d log=%dx%d rot=%d scale=%s proto=%s\n",
+    int c_minx = g_is_xz ? (g_opened_ak ? g_xz_ak_minx : g_xz_tsc_minx) : g_rx3_minx;
+    int c_spanx = g_is_xz ? (g_opened_ak ? g_xz_ak_spanx : g_xz_tsc_spanx) : g_rx3_spanx;
+    int c_miny = g_is_xz ? (g_opened_ak ? g_xz_ak_miny : g_xz_tsc_miny) : g_rx3_miny;
+    int c_spany = g_is_xz ? (g_opened_ak ? g_xz_ak_spany : g_xz_tsc_spany) : g_rx3_spany;
+    tlog("fbshim-tsc: ready model=%s dev=%s (%s) abs=[%d..%d]x[%d..%d] phys=%dx%d log=%dx%d rot=%d scale=%s proto=%s adc=[%d..%d]x[%d..%d]\n",
          g_is_xz ? "xz" : "rx3",
          g_evdev_path,
          g_evdev_name[0] ? g_evdev_name : "unknown",
          g_xmin, g_xmax, g_ymin, g_ymax,
          g_phys_w, g_phys_h, g_log_w, g_log_h,
          g_touch_rot, g_scale_fit ? "fit" : "fill",
-         g_opened_ak ? "ak4187" : "tsc2007");
+         g_opened_ak ? "ak4187" : "tsc2007",
+         c_minx, c_minx + c_spanx, c_miny, c_miny + c_spany);
 }
 
 static int tsc_open_impl(int is_ak, int flags)

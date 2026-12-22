@@ -1,0 +1,401 @@
+root@vmi3772853:~/DualBootDenonEngine-main# RBP=/root/DualBootDenonEngine-main/XDJRX3-rootfs/root/pdj/rbp
+echo "=== TouchPanel::loadProcFactor ==="
+arm-linux-gnueabi-objdump -d -C "$RBP" | awk '/<ui::touch_panel::TouchPanel::loadProcFactor\(\)>:/{p=1} p{print} p && /^$/{exit}'
+echo "=== TouchPanel::factoryReset ==="
+arm-linux-gnueabi-objdump -d -C "$RBP" | awk '/<ui::touch_panel::TouchPanel::factoryReset\(bool\)>:/{p=1} p{print} p && /^$/{exit}'
+echo "=== TouchPanel::TouchPanel ==="
+arm-linux-gnueabi-objdump -d -C "$RBP" | awk '/<ui::touch_panel::TouchPanel::TouchPanel\(uif::IKeyManager\*\)>:/{p=1} p{print} p && /^$/{exit}' | head -n 90
+echo "=== TouchAdValueHysteresis::procAdaptValue ==="
+arm-linux-gnueabi-objdump -d -C "$RBP" | awk '/<ui::touch_panel::TouchAdValueHysteresis::procAdaptValue/{p=1} p{print} p && /^$/{exit}'
+echo "=== TouchPanel::commRxDataProc literal pool ==="
+arm-linux-gnueabi-objdump -s --start-address=0x2d7600 --stop-address=0x2d7614 "$RBP"
+echo "=== .rodata / .data defaults ==="
+arm-linux-gnueabi-nm -C "$RBP" | grep -iE 'default|factor|calib' | grep -i touch
+=== TouchPanel::loadProcFactor ===
+002d6fb0 <ui::touch_panel::TouchPanel::loadProcFactor()>:
+  2d6fb0:       e92d4030        push    {r4, r5, lr}
+  2d6fb4:       e1a04000        mov     r4, r0
+  2d6fb8:       e59fe0d0        ldr     lr, [pc, #208]  @ 2d7090 <ui::touch_panel::TouchPanel::loadProcFactor()+0xe0>
+  2d6fbc:       e24dd02c        sub     sp, sp, #44     @ 0x2c
+  2d6fc0:       e1a0c00d        mov     ip, sp
+  2d6fc4:       e8be000f        ldm     lr!, {r0, r1, r2, r3}
+  2d6fc8:       e8ac000f        stmia   ip!, {r0, r1, r2, r3}
+  2d6fcc:       e8be000f        ldm     lr!, {r0, r1, r2, r3}
+  2d6fd0:       e8ac000f        stmia   ip!, {r0, r1, r2, r3}
+  2d6fd4:       e89e0003        ldm     lr, {r0, r1}
+  2d6fd8:       e88c0003        stm     ip, {r0, r1}
+  2d6fdc:       e28400e4        add     r0, r4, #228    @ 0xe4
+  2d6fe0:       e1a0100d        mov     r1, sp
+  2d6fe4:       eb01dc6e        bl      34e1a4 <ui::touch_panel::TouchPanelFileManager::load(ui::touch_panel::CoordinateProc&)>
+  2d6fe8:       e3500000        cmp     r0, #0
+  2d6fec:       0a000023        beq     2d7080 <ui::touch_panel::TouchPanel::loadProcFactor()+0xd0>
+  2d6ff0:       e59d000c        ldr     r0, [sp, #12]
+  2d6ff4:       edd44a10        vldr    s9, [r4, #64]   @ 0x40
+  2d6ff8:       e59d1020        ldr     r1, [sp, #32]
+  2d6ffc:       eeb85a64        vcvt.f32.u32    s10, s9
+  2d7000:       edd44a15        vldr    s9, [r4, #84]   @ 0x54
+  2d7004:       eddf6a1f        vldr    s13, [pc, #124] @ 2d7088 <ui::touch_panel::TouchPanel::loadProcFactor()+0xd8>
+  2d7008:       e1a02100        lsl     r2, r0, #2
+  2d700c:       ee072a10        vmov    s14, r2
+  2d7010:       e1a03101        lsl     r3, r1, #2
+  2d7014:       eddf7a1c        vldr    s15, [pc, #112] @ 2d708c <ui::touch_panel::TouchPanel::loadProcFactor()+0xdc>
+  2d7018:       e59d5008        ldr     r5, [sp, #8]
+  2d701c:       e59dc01c        ldr     ip, [sp, #28]
+  2d7020:       e584004c        str     r0, [r4, #76]   @ 0x4c
+  2d7024:       eef85a64        vcvt.f32.u32    s11, s9
+  2d7028:       ee043a90        vmov    s9, r3
+  2d702c:       e5845048        str     r5, [r4, #72]   @ 0x48
+  2d7030:       e5842050        str     r2, [r4, #80]   @ 0x50
+  2d7034:       e584c05c        str     ip, [r4, #92]   @ 0x5c
+  2d7038:       e5841060        str     r1, [r4, #96]   @ 0x60
+  2d703c:       e5843064        str     r3, [r4, #100]  @ 0x64
+  2d7040:       eeb86a47        vcvt.f32.u32    s12, s14
+  2d7044:       eeb87a64        vcvt.f32.u32    s14, s9
+  2d7048:       ee856a06        vdiv.f32        s12, s10, s12
+  2d704c:       ee857a87        vdiv.f32        s14, s11, s14
+  2d7050:       ee665a26        vmul.f32        s11, s12, s13
+  2d7054:       ee266a27        vmul.f32        s12, s12, s15
+  2d7058:       ee676a26        vmul.f32        s13, s14, s13
+  2d705c:       ee677a27        vmul.f32        s15, s14, s15
+  2d7060:       eefc5ae5        vcvt.u32.f32    s11, s11
+  2d7064:       eebc6ac6        vcvt.u32.f32    s12, s12
+  2d7068:       edc45ac2        vstr    s11, [r4, #776] @ 0x308
+  2d706c:       eefc6ae6        vcvt.u32.f32    s13, s13
+  2d7070:       ed846ac3        vstr    s12, [r4, #780] @ 0x30c
+  2d7074:       eefc7ae7        vcvt.u32.f32    s15, s15
+  2d7078:       edc46ac9        vstr    s13, [r4, #804] @ 0x324
+  2d707c:       edc47aca        vstr    s15, [r4, #808] @ 0x328
+  2d7080:       e28dd02c        add     sp, sp, #44     @ 0x2c
+  2d7084:       e8bd8030        pop     {r4, r5, pc}
+  2d7088:       42480000        .word   0x42480000
+  2d708c:       42c80000        .word   0x42c80000
+  2d7090:       026861d8        .word   0x026861d8
+
+=== TouchPanel::factoryReset ===
+002d6d84 <ui::touch_panel::TouchPanel::factoryReset(bool)>:
+  2d6d84:       e92d4070        push    {r4, r5, r6, lr}
+  2d6d88:       e28050e4        add     r5, r0, #228    @ 0xe4
+  2d6d8c:       e24dd028        sub     sp, sp, #40     @ 0x28
+  2d6d90:       e1a04000        mov     r4, r0
+  2d6d94:       e1a00005        mov     r0, r5
+  2d6d98:       e1a06001        mov     r6, r1
+  2d6d9c:       eb01df86        bl      34ebbc <ui::touch_panel::TouchPanelFileManager::deleteUserSetting()>
+  2d6da0:       e3560000        cmp     r6, #0
+  2d6da4:       0a000001        beq     2d6db0 <ui::touch_panel::TouchPanel::factoryReset(bool)+0x2c>
+  2d6da8:       e1a00005        mov     r0, r5
+  2d6dac:       eb01df86        bl      34ebcc <ui::touch_panel::TouchPanelFileManager::deleteFactorySetting()>
+  2d6db0:       e59fe0d0        ldr     lr, [pc, #208]  @ 2d6e88 <ui::touch_panel::TouchPanel::factoryReset(bool)+0x104>
+  2d6db4:       e1a0c00d        mov     ip, sp
+  2d6db8:       e8be000f        ldm     lr!, {r0, r1, r2, r3}
+  2d6dbc:       e8ac000f        stmia   ip!, {r0, r1, r2, r3}
+  2d6dc0:       e8be000f        ldm     lr!, {r0, r1, r2, r3}
+  2d6dc4:       e8ac000f        stmia   ip!, {r0, r1, r2, r3}
+  2d6dc8:       e89e0003        ldm     lr, {r0, r1}
+  2d6dcc:       e88c0003        stm     ip, {r0, r1}
+  2d6dd0:       e1a00005        mov     r0, r5
+  2d6dd4:       e1a0100d        mov     r1, sp
+  2d6dd8:       eb01dcf1        bl      34e1a4 <ui::touch_panel::TouchPanelFileManager::load(ui::touch_panel::CoordinateProc&)>
+  2d6ddc:       e3500000        cmp     r0, #0
+  2d6de0:       0a000023        beq     2d6e74 <ui::touch_panel::TouchPanel::factoryReset(bool)+0xf0>
+  2d6de4:       e59d000c        ldr     r0, [sp, #12]
+  2d6de8:       edd44a10        vldr    s9, [r4, #64]   @ 0x40
+  2d6dec:       e59d1020        ldr     r1, [sp, #32]
+  2d6df0:       eeb85a64        vcvt.f32.u32    s10, s9
+  2d6df4:       edd44a15        vldr    s9, [r4, #84]   @ 0x54
+  2d6df8:       eddf6a20        vldr    s13, [pc, #128] @ 2d6e80 <ui::touch_panel::TouchPanel::factoryReset(bool)+0xfc>
+  2d6dfc:       e1a02100        lsl     r2, r0, #2
+  2d6e00:       ee072a10        vmov    s14, r2
+  2d6e04:       e1a03101        lsl     r3, r1, #2
+  2d6e08:       eddf7a1d        vldr    s15, [pc, #116] @ 2d6e84 <ui::touch_panel::TouchPanel::factoryReset(bool)+0x100>
+  2d6e0c:       e59d5008        ldr     r5, [sp, #8]
+  2d6e10:       e59dc01c        ldr     ip, [sp, #28]
+  2d6e14:       e584004c        str     r0, [r4, #76]   @ 0x4c
+  2d6e18:       eef85a64        vcvt.f32.u32    s11, s9
+  2d6e1c:       ee043a90        vmov    s9, r3
+  2d6e20:       e5845048        str     r5, [r4, #72]   @ 0x48
+  2d6e24:       e5842050        str     r2, [r4, #80]   @ 0x50
+  2d6e28:       e584c05c        str     ip, [r4, #92]   @ 0x5c
+  2d6e2c:       e5841060        str     r1, [r4, #96]   @ 0x60
+  2d6e30:       e5843064        str     r3, [r4, #100]  @ 0x64
+  2d6e34:       eeb86a47        vcvt.f32.u32    s12, s14
+  2d6e38:       eeb87a64        vcvt.f32.u32    s14, s9
+  2d6e3c:       ee856a06        vdiv.f32        s12, s10, s12
+  2d6e40:       ee857a87        vdiv.f32        s14, s11, s14
+  2d6e44:       ee665a26        vmul.f32        s11, s12, s13
+  2d6e48:       ee266a27        vmul.f32        s12, s12, s15
+  2d6e4c:       ee676a26        vmul.f32        s13, s14, s13
+  2d6e50:       ee677a27        vmul.f32        s15, s14, s15
+  2d6e54:       eefc5ae5        vcvt.u32.f32    s11, s11
+  2d6e58:       eebc6ac6        vcvt.u32.f32    s12, s12
+  2d6e5c:       edc45ac2        vstr    s11, [r4, #776] @ 0x308
+  2d6e60:       eefc6ae6        vcvt.u32.f32    s13, s13
+  2d6e64:       ed846ac3        vstr    s12, [r4, #780] @ 0x30c
+  2d6e68:       eefc7ae7        vcvt.u32.f32    s15, s15
+  2d6e6c:       edc46ac9        vstr    s13, [r4, #804] @ 0x324
+  2d6e70:       edc47aca        vstr    s15, [r4, #808] @ 0x328
+  2d6e74:       e3a00001        mov     r0, #1
+  2d6e78:       e28dd028        add     sp, sp, #40     @ 0x28
+  2d6e7c:       e8bd8070        pop     {r4, r5, r6, pc}
+  2d6e80:       42480000        .word   0x42480000
+  2d6e84:       42c80000        .word   0x42c80000
+  2d6e88:       026861d8        .word   0x026861d8
+
+=== TouchPanel::TouchPanel ===
+002d7834 <ui::touch_panel::TouchPanel::TouchPanel(uif::IKeyManager*)>:
+  2d7834:       e92d41f0        push    {r4, r5, r6, r7, r8, lr}
+  2d7838:       e24dd030        sub     sp, sp, #48     @ 0x30
+  2d783c:       e1a04000        mov     r4, r0
+  2d7840:       e1a08001        mov     r8, r1
+  2d7844:       e28d002c        add     r0, sp, #44     @ 0x2c
+  2d7848:       e59f123c        ldr     r1, [pc, #572]  @ 2d7a8c <ui::touch_panel::TouchPanel::TouchPanel(uif::IKeyManager*)+0x258>
+  2d784c:       eb03664d        bl      3b1188 <juce::String::String(char const*)>
+  2d7850:       e1a00004        mov     r0, r4
+  2d7854:       e28d102c        add     r1, sp, #44     @ 0x2c
+  2d7858:       eb037a90        bl      3b62a0 <juce::Thread::Thread(juce::String const&)>
+  2d785c:       e28d002c        add     r0, sp, #44     @ 0x2c
+  2d7860:       e2846040        add     r6, r4, #64     @ 0x40
+  2d7864:       eb036541        bl      3b0d70 <juce::String::~String()>
+  2d7868:       e59fe220        ldr     lr, [pc, #544]  @ 2d7a90 <ui::touch_panel::TouchPanel::TouchPanel(uif::IKeyManager*)+0x25c>
+  2d786c:       e1a0c006        mov     ip, r6
+  2d7870:       e59f721c        ldr     r7, [pc, #540]  @ 2d7a94 <ui::touch_panel::TouchPanel::TouchPanel(uif::IKeyManager*)+0x260>
+  2d7874:       e2845070        add     r5, r4, #112    @ 0x70
+  2d7878:       e8be000f        ldm     lr!, {r0, r1, r2, r3}
+  2d787c:       e5847000        str     r7, [r4]
+  2d7880:       e3a07000        mov     r7, #0
+  2d7884:       e584703c        str     r7, [r4, #60]   @ 0x3c
+  2d7888:       e8ac000f        stmia   ip!, {r0, r1, r2, r3}
+  2d788c:       e8be000f        ldm     lr!, {r0, r1, r2, r3}
+  2d7890:       e8ac000f        stmia   ip!, {r0, r1, r2, r3}
+  2d7894:       e89e0003        ldm     lr, {r0, r1}
+  2d7898:       e88c0003        stm     ip, {r0, r1}
+  2d789c:       e1a00005        mov     r0, r5
+  2d78a0:       e1a01008        mov     r1, r8
+  2d78a4:       eb002bf7        bl      2e2888 <ui::KeyRecieveNotification::KeyRecieveNotification(uif::IKeyManager*)>
+  2d78a8:       f2c00010        vmov.i32        d16, #0 @ 0x00000000
+  2d78ac:       e3a03000        mov     r3, #0
+  2d78b0:       e28470e8        add     r7, r4, #232    @ 0xe8
+  2d78b4:       e5c430d8        strb    r3, [r4, #216]  @ 0xd8
+  2d78b8:       e28430dc        add     r3, r4, #220    @ 0xdc
+  2d78bc:       e1a00007        mov     r0, r7
+  2d78c0:       f443078f        vst1.32 {d16}, [r3]
+  2d78c4:       eb000e96        bl      2db324 <ui::touch_panel::TouchPanelComm::TouchPanelComm()>
+  2d78c8:       e2840f42        add     r0, r4, #264    @ 0x108
+  2d78cc:       e1a01006        mov     r1, r6
+  2d78d0:       eb01dcc1        bl      34ebdc <ui::touch_panel::Calibration::Calibration(ui::touch_panel::CoordinateProc const&)>
+  2d78d4:       edd44a10        vldr    s9, [r4, #64]   @ 0x40
+  2d78d8:       ed947a14        vldr    s14, [r4, #80]  @ 0x50
+  2d78dc:       eeb85a64        vcvt.f32.u32    s10, s9
+  2d78e0:       edd44a15        vldr    s9, [r4, #84]   @ 0x54
+  2d78e4:       eddf6a66        vldr    s13, [pc, #408] @ 2d7a84 <ui::touch_panel::TouchPanel::TouchPanel(uif::IKeyManager*)+0x250>
+  2d78e8:       eddf7a66        vldr    s15, [pc, #408] @ 2d7a88 <ui::touch_panel::TouchPanel::TouchPanel(uif::IKeyManager*)+0x254>
+  2d78ec:       e2846d0d        add     r6, r4, #832    @ 0x340
+  2d78f0:       e3a03000        mov     r3, #0
+  2d78f4:       e1a01005        mov     r1, r5
+  2d78f8:       e5843310        str     r3, [r4, #784]  @ 0x310
+  2d78fc:       e1a00006        mov     r0, r6
+  2d7900:       e5843314        str     r3, [r4, #788]  @ 0x314
+  2d7904:       e5843318        str     r3, [r4, #792]  @ 0x318
+  2d7908:       e584331c        str     r3, [r4, #796]  @ 0x31c
+  2d790c:       eef85a64        vcvt.f32.u32    s11, s9
+  2d7910:       edd44a19        vldr    s9, [r4, #100]  @ 0x64
+  2d7914:       e5843320        str     r3, [r4, #800]  @ 0x320
+  2d7918:       e584332c        str     r3, [r4, #812]  @ 0x32c
+  2d791c:       e5843330        str     r3, [r4, #816]  @ 0x330
+  2d7920:       e5843334        str     r3, [r4, #820]  @ 0x334
+  2d7924:       e5843338        str     r3, [r4, #824]  @ 0x338
+  2d7928:       e584333c        str     r3, [r4, #828]  @ 0x33c
+  2d792c:       eeb86a47        vcvt.f32.u32    s12, s14
+  2d7930:       e5c43304        strb    r3, [r4, #772]  @ 0x304
+  2d7934:       eeb87a64        vcvt.f32.u32    s14, s9
+  2d7938:       ee856a06        vdiv.f32        s12, s10, s12
+  2d793c:       ee857a87        vdiv.f32        s14, s11, s14
+  2d7940:       ee665a26        vmul.f32        s11, s12, s13
+  2d7944:       ee266a27        vmul.f32        s12, s12, s15
+  2d7948:       ee676a26        vmul.f32        s13, s14, s13
+  2d794c:       ee677a27        vmul.f32        s15, s14, s15
+  2d7950:       eefc5ae5        vcvt.u32.f32    s11, s11
+  2d7954:       eebc6ac6        vcvt.u32.f32    s12, s12
+  2d7958:       edc45ac2        vstr    s11, [r4, #776] @ 0x308
+  2d795c:       eefc6ae6        vcvt.u32.f32    s13, s13
+  2d7960:       ed846ac3        vstr    s12, [r4, #780] @ 0x30c
+  2d7964:       eefc7ae7        vcvt.u32.f32    s15, s15
+  2d7968:       edc46ac9        vstr    s13, [r4, #804] @ 0x324
+  2d796c:       edc47aca        vstr    s15, [r4, #808] @ 0x328
+  2d7970:       eb000f03        bl      2db584 <ui::touch_panel::TouchPanelHandler::TouchPanelHandler(ui::KeyRecieveNotification&)>
+  2d7974:       e59fe114        ldr     lr, [pc, #276]  @ 2d7a90 <ui::touch_panel::TouchPanel::TouchPanel(uif::IKeyManager*)+0x25c>
+  2d7978:       e28dc004        add     ip, sp, #4
+  2d797c:       e8be000f        ldm     lr!, {r0, r1, r2, r3}
+  2d7980:       e8ac000f        stmia   ip!, {r0, r1, r2, r3}
+  2d7984:       e8be000f        ldm     lr!, {r0, r1, r2, r3}
+  2d7988:       e8ac000f        stmia   ip!, {r0, r1, r2, r3}
+  2d798c:       e89e0003        ldm     lr, {r0, r1}
+  2d7990:       e88c0003        stm     ip, {r0, r1}
+  2d7994:       e28400e4        add     r0, r4, #228    @ 0xe4
+=== TouchAdValueHysteresis::procAdaptValue ===
+  2d73d4:       eb0231a6        bl      363a74 <ui::touch_panel::TouchAdValueHysteresis::procAdaptValue(ui::touch_panel::TouchStatus&)>
+  2d73d8:       e5dd3010        ldrb    r3, [sp, #16]
+  2d73dc:       e3530000        cmp     r3, #0
+  2d73e0:       e5c430d8        strb    r3, [r4, #216]  @ 0xd8
+  2d73e4:       1a000031        bne     2d74b0 <ui::touch_panel::TouchPanel::commRxDataProc()+0x164>
+  2d73e8:       f2c00010        vmov.i32        d16, #0 @ 0x00000000
+  2d73ec:       e28430dc        add     r3, r4, #220    @ 0xdc
+  2d73f0:       f443078f        vst1.32 {d16}, [r3]
+  2d73f4:       e2840d0d        add     r0, r4, #832    @ 0x340
+  2d73f8:       e28410d8        add     r1, r4, #216    @ 0xd8
+  2d73fc:       e284203c        add     r2, r4, #60     @ 0x3c
+  2d7400:       eb00133f        bl      2dc104 <ui::touch_panel::TouchPanelHandler::solveCoordToKey(ui::touch_panel::TouchStatus const&, ui::touch_panel::TouchPanelMode const&)>
+  2d7404:       e28dd028        add     sp, sp, #40     @ 0x28
+  2d7408:       e8bd81f0        pop     {r4, r5, r6, r7, r8, pc}
+  2d740c:       e5dd3020        ldrb    r3, [sp, #32]
+  2d7410:       e1dd22b2        ldrh    r2, [sp, #34]   @ 0x22
+  2d7414:       e3530000        cmp     r3, #0
+  2d7418:       e1dd62b4        ldrh    r6, [sp, #36]   @ 0x24
+  2d741c:       05c430d8        strbeq  r3, [r4, #216]  @ 0xd8
+  2d7420:       1a000039        bne     2d750c <ui::touch_panel::TouchPanel::commRxDataProc()+0x1c0>
+  2d7424:       f2c00010        vmov.i32        d16, #0 @ 0x00000000
+  2d7428:       e28430dc        add     r3, r4, #220    @ 0xdc
+  2d742c:       f443078f        vst1.32 {d16}, [r3]
+  2d7430:       e2846f42        add     r6, r4, #264    @ 0x108
+  2d7434:       e28d1020        add     r1, sp, #32
+  2d7438:       e1a00006        mov     r0, r6
+  2d743c:       eb01dedc        bl      34efb4 <ui::touch_panel::Calibration::dataHandler(ts_data const*)>
+  2d7440:       e3500002        cmp     r0, #2
+  2d7444:       0a00004c        beq     2d757c <ui::touch_panel::TouchPanel::commRxDataProc()+0x230>
+  2d7448:       e3500003        cmp     r0, #3
+  2d744c:       0a000038        beq     2d7534 <ui::touch_panel::TouchPanel::commRxDataProc()+0x1e8>
+  2d7450:       e3500001        cmp     r0, #1
+  2d7454:       1affffe6        bne     2d73f4 <ui::touch_panel::TouchPanel::commRxDataProc()+0xa8>
+  2d7458:       e5943108        ldr     r3, [r4, #264]  @ 0x108
+  2d745c:       e3a0c000        mov     ip, #0
+  2d7460:       e59400d4        ldr     r0, [r4, #212]  @ 0xd4
+  2d7464:       e3a01c81        mov     r1, #33024      @ 0x8100
+  2d7468:       e2433001        sub     r3, r3, #1
+  2d746c:       e3530002        cmp     r3, #2
+  2d7470:       e5905000        ldr     r5, [r0]
+  2d7474:       959f2190        ldrls   r2, [pc, #400]  @ 2d760c <ui::touch_panel::TouchPanel::commRxDataProc()+0x2c0>
+  2d7478:       83a0e002        movhi   lr, #2
+  2d747c:       e58dc008        str     ip, [sp, #8]
+  2d7480:       9792e103        ldrls   lr, [r2, r3, lsl #2]
+  2d7484:       ee07ea90        vmov    s15, lr
+  2d7488:       eeb87ae7        vcvt.f32.s32    s14, s15
+  2d748c:       eddf7a5d        vldr    s15, [pc, #372] @ 2d7608 <ui::touch_panel::TouchPanel::commRxDataProc()+0x2bc>
+  2d7490:       e1a0300c        mov     r3, ip
+  2d7494:       e3a02005        mov     r2, #5
+  2d7498:       e58de000        str     lr, [sp]
+  2d749c:       eec77a27        vdiv.f32        s15, s14, s15
+  2d74a0:       edcd7a01        vstr    s15, [sp, #4]
+  2d74a4:       e595c008        ldr     ip, [r5, #8]
+  2d74a8:       e12fff3c        blx     ip
+  2d74ac:       eaffffd0        b       2d73f4 <ui::touch_panel::TouchPanel::commRxDataProc()+0xa8>
+  2d74b0:       e5943048        ldr     r3, [r4, #72]   @ 0x48
+  2d74b4:       e59d0014        ldr     r0, [sp, #20]
+  2d74b8:       e5945040        ldr     r5, [r4, #64]   @ 0x40
+  2d74bc:       e0630000        rsb     r0, r3, r0
+  2d74c0:       e5941050        ldr     r1, [r4, #80]   @ 0x50
+  2d74c4:       e0000095        mul     r0, r5, r0
+  2d74c8:       ebf4df5f        bl      f24c <__aeabi_uidiv@plt>
+  2d74cc:       e5d43044        ldrb    r3, [r4, #68]   @ 0x44
+  2d74d0:       e59d2018        ldr     r2, [sp, #24]
+  2d74d4:       e3530000        cmp     r3, #0
+  2d74d8:       e594305c        ldr     r3, [r4, #92]   @ 0x5c
+  2d74dc:       e5941064        ldr     r1, [r4, #100]  @ 0x64
+  2d74e0:       e0633002        rsb     r3, r3, r2
+  2d74e4:       10600005        rsbne   r0, r0, r5
+  2d74e8:       e5945054        ldr     r5, [r4, #84]   @ 0x54
+  2d74ec:       e58400dc        str     r0, [r4, #220]  @ 0xdc
+  2d74f0:       e0000395        mul     r0, r5, r3
+  2d74f4:       ebf4df54        bl      f24c <__aeabi_uidiv@plt>
+  2d74f8:       e5d43058        ldrb    r3, [r4, #88]   @ 0x58
+  2d74fc:       e3530000        cmp     r3, #0
+  2d7500:       10600005        rsbne   r0, r0, r5
+  2d7504:       e58400e0        str     r0, [r4, #224]  @ 0xe0
+  2d7508:       eaffffb9        b       2d73f4 <ui::touch_panel::TouchPanel::commRxDataProc()+0xa8>
+  2d750c:       e59f50fc        ldr     r5, [pc, #252]  @ 2d7610 <ui::touch_panel::TouchPanel::commRxDataProc()+0x2c4>
+  2d7510:       e5950008        ldr     r0, [r5, #8]
+  2d7514:       e1520000        cmp     r2, r0
+  2d7518:       da000002        ble     2d7528 <ui::touch_panel::TouchPanel::commRxDataProc()+0x1dc>
+  2d751c:       e595801c        ldr     r8, [r5, #28]
+  2d7520:       e1560008        cmp     r6, r8
+  2d7524:       ca000022        bgt     2d75b4 <ui::touch_panel::TouchPanel::commRxDataProc()+0x268>
+  2d7528:       e3a03000        mov     r3, #0
+  2d752c:       e5c430d8        strb    r3, [r4, #216]  @ 0xd8
+  2d7530:       eaffffbb        b       2d7424 <ui::touch_panel::TouchPanel::commRxDataProc()+0xd8>
+  2d7534:       e5d430d8        ldrb    r3, [r4, #216]  @ 0xd8
+  2d7538:       e3a05000        mov     r5, #0
+  2d753c:       e1a00006        mov     r0, r6
+  2d7540:       e584503c        str     r5, [r4, #60]   @ 0x3c
+  2d7544:       e5c43304        strb    r3, [r4, #772]  @ 0x304
+  2d7548:       eb01ddda        bl      34ecb8 <ui::touch_panel::Calibration::init()>
+  2d754c:       e59400d4        ldr     r0, [r4, #212]  @ 0xd4
+  2d7550:       e3a0e000        mov     lr, #0
+  2d7554:       e3081101        movw    r1, #33025      @ 0x8101
+  2d7558:       e3a02005        mov     r2, #5
+  2d755c:       e1a03005        mov     r3, r5
+  2d7560:       e590c000        ldr     ip, [r0]
+  2d7564:       e58d5000        str     r5, [sp]
+  2d7568:       e58de004        str     lr, [sp, #4]
+  2d756c:       e58d5008        str     r5, [sp, #8]
+  2d7570:       e59cc008        ldr     ip, [ip, #8]
+  2d7574:       e12fff3c        blx     ip
+  2d7578:       eaffff9d        b       2d73f4 <ui::touch_panel::TouchPanel::commRxDataProc()+0xa8>
+  2d757c:       e1a00004        mov     r0, r4
+  2d7580:       ebffff36        bl      2d7260 <ui::touch_panel::TouchPanel::calibrationFinish()>
+  2d7584:       e59400d4        ldr     r0, [r4, #212]  @ 0xd4
+  2d7588:       e3a03000        mov     r3, #0
+  2d758c:       e3a0e000        mov     lr, #0
+  2d7590:       e3081101        movw    r1, #33025      @ 0x8101
+  2d7594:       e3a02005        mov     r2, #5
+  2d7598:       e590c000        ldr     ip, [r0]
+  2d759c:       e58d3000        str     r3, [sp]
+  2d75a0:       e58de004        str     lr, [sp, #4]
+  2d75a4:       e58d3008        str     r3, [sp, #8]
+  2d75a8:       e59cc008        ldr     ip, [ip, #8]
+  2d75ac:       e12fff3c        blx     ip
+  2d75b0:       eaffff8f        b       2d73f4 <ui::touch_panel::TouchPanel::commRxDataProc()+0xa8>
+  2d75b4:       e5957000        ldr     r7, [r5]
+  2d75b8:       e0600002        rsb     r0, r0, r2
+  2d75bc:       e3a03001        mov     r3, #1
+  2d75c0:       e5951010        ldr     r1, [r5, #16]
+  2d75c4:       e5c430d8        strb    r3, [r4, #216]  @ 0xd8
+  2d75c8:       e0686006        rsb     r6, r8, r6
+  2d75cc:       e0000097        mul     r0, r7, r0
+  2d75d0:       ebf4df1d        bl      f24c <__aeabi_uidiv@plt>
+  2d75d4:       e5d53004        ldrb    r3, [r5, #4]
+  2d75d8:       e5951024        ldr     r1, [r5, #36]   @ 0x24
+  2d75dc:       e3530000        cmp     r3, #0
+  2d75e0:       10600007        rsbne   r0, r0, r7
+  2d75e4:       e5957014        ldr     r7, [r5, #20]
+  2d75e8:       e58400dc        str     r0, [r4, #220]  @ 0xdc
+  2d75ec:       e0000697        mul     r0, r7, r6
+  2d75f0:       ebf4df15        bl      f24c <__aeabi_uidiv@plt>
+  2d75f4:       e5d53018        ldrb    r3, [r5, #24]
+  2d75f8:       e3530000        cmp     r3, #0
+  2d75fc:       10600007        rsbne   r0, r0, r7
+  2d7600:       e58400e0        str     r0, [r4, #224]  @ 0xe0
+  2d7604:       eaffff89        b       2d7430 <ui::touch_panel::TouchPanel::commRxDataProc()+0xe4>
+  2d7608:       447fc000        .word   0x447fc000
+  2d760c:       004cf8c0        .word   0x004cf8c0
+  2d7610:       026861d8        .word   0x026861d8
+root@vmi3772853:~/DualBootDenonEngine-main# RBP=/root/DualBootDenonEngine-main/XDJRX3-rootfs/root/pdj/rbp
+echo "=== SUB_I touch_panel ==="
+arm-linux-gnueabi-nm -C "$RBP" | grep '_GLOBAL__sub_I_.*touch_panel'
+echo "=== INIT defaultFactor ==="
+for addr in $(arm-linux-gnueabi-nm "$RBP" | awk '/_GLOBAL__sub_I_.*touch_panel/{print "0x"$1}'); do
+  echo "--- $addr ---"
+  arm-linux-gnueabi-objdump -d -C --start-address=$addr --stop-address=$(printf "0x%x" $((addr+0x120))) "$RBP" | head -n 45
+done
+echo "=== procAdaptValue ==="
+arm-linux-gnueabi-objdump -d -C --start-address=0x363a74 --stop-address=0x363c00 "$RBP"
+echo "=== solveCoordToKey (first 40 insns) ==="
+arm-linux-gnueabi-objdump -d -C --start-address=0x2dc104 --stop-address=0x2dc1d0 "$RBP"
+=== SUB_I touch_panel ===
+0001a518 t _GLOBAL__sub_I__ZN2ui11touch_panel10TouchPanelC2EPN3uif11IKeyManagerE
+0001b508 t _GLOBAL__sub_I__ZN2ui11touch_panel11Calibration9STEP_NUM_E
+0001b590 t _GLOBAL__sub_I__ZN2ui11touch_panel13TouchKeyboard20QWERTY_KEYBOARD_AREAE
+0001b6b0 t _GLOBAL__sub_I__ZN2ui11touch_panel14KeyboardLayout6QwertyE
+0001a59c t _GLOBAL__sub_I__ZN2ui11touch_panel14TouchPanelCommC2Ev
+0001a448 t _GLOBAL__sub_I__ZN2ui11touch_panel17CalibrationTarget3gapE
+0001a61c t _GLOBAL__sub_I__ZN2ui11touch_panel17TouchPanelHandlerC2ERNS_22KeyRecieveNotificationE
+0001b474 t _GLOBAL__sub_I__ZN2ui11touch_panel21TouchPanelFileManager13fileDirectoryE
+0001b630 t _GLOBAL__sub_I__ZN2ui11touch_panel22TouchAdValueHysteresis14procAdaptValueERNS0_11TouchStatusE
+0001bdd0 t _GLOBAL__sub_I__ZNK2ui11touch_panel21CulcCalibrationFactor12updateFactorERNS0_14CoordinateProc9DimentionE
