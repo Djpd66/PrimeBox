@@ -1,0 +1,437 @@
+root@prime4:~# ls
+root@prime4:~# cd ..
+root@prime4:/# cd data
+root@prime4:/data# ls
+AppDataUser
+Beatport LINK
+Deck1,
+Deck2
+Dropbox
+Dual
+Offline Streaming
+Settings
+SoundCloud
+root@prime4:/data# kupa
+-sh: kupa: not found
+root@prime4:/data# kuoaaa
+-sh: kuoaaa: not found
+root@prime4:/data# echo "=== PS ==="
+=== PS ===
+root@prime4:/data# ps w | grep -E 'rbp|edb_streamd|usb-watch'
+ 6934 pts/0    S+     0:00 grep -E rbp|edb_streamd|usb-watch
+root@prime4:/data# echo "=== FB0 ==="
+=== FB0 ===
+root@prime4:/data# cat /sys/class/graphics/fb0/virtual_size /sys/class/graph
+ics/fb0/pan /sys/class/graphics/fb0/bits_per_pixel /sys/class/graphics/fb0/s
+tride 2>&1
+800,3840
+0,0
+32
+3200
+root@prime4:/data# echo "=== LAUNCH LOG ==="
+=== LAUNCH LOG ===
+root@prime4:/data# cat /data/dualboot-launch.log 2>&1 | tail -n 35
+[2026-12-22 01:00:46] [dualboot-enginex] starting launch.sh (managed=1, model=rx3, device=JC11, chroot=/data/rbx3-run, rot=left, scale=fit, model_file=/run/enginex/rkb-model)
+[2026-12-22 01:00:47] [dualboot-enginex] assets verified: rbp=/data/enginex/rkb/assets/rbp-audio-rx3 dfb=/data/enginex/rkb/assets/libdirectfb_fbdev-rot16-rx3.so fix_dev=/data/enginex/rkb/assets/fix-dev.sh usb_watch=/data/enginex/rkb/assets/usb-watch.sh
+chroot: /data/rbx3-run
+fb0: crw-rw----
+dev mounted: yes
+stubs done
+[2026-12-22 01:00:47] [dualboot-enginex] Disabled Vivante gfxdriver: /data/rbx3-run/usr/lib/directfb-1.4-0/gfxdrivers/libdirectfb_gal.so.disabled
+[2026-12-22 01:00:47] [dualboot-enginex] DirectFB module installed: /data/rbx3-run/usr/lib/directfb-1.4-0/systems/libdirectfb_fbdev.so (from /data/enginex/rkb/assets/libdirectfb_fbdev-rot16-rx3.so)
+[2026-12-22 01:00:48] [dualboot-enginex] edb_streamd running (pid=5691)
+[2026-12-22 01:00:48] [dualboot-enginex] launched rbp (pid=5700, net_flag=autoip)
+[2026-12-22 01:00:50] [dualboot-enginex] rbp alive; usb-watch started for chroot=/data/rbx3-run
+root@prime4:/data# echo "=== DFBDIG ==="
+=== DFBDIG ===
+root@prime4:/data# cat /tmp/dfbdig*.log 2>/dev/null | head -n 60
+trace: system_get_info (call=1)
+step: orig_cmap SHMALLOC
+step: surface_pool_init
+trace: fbdevInitPool
+system_initialize: returning DFB_OK
+trace: primaryInitScreen
+trace: primaryInitLayer
+trace: primaryTestRegion (call=1)
+trace: primaryTestRegion (call=2)
+trace: primaryTestRegion (call=3)
+trace: fbdevTestConfig (call=1)
+trace: fbdevAllocateBuffer (call=1)
+trace: dfb_fbdev_set_mode (call=1)
+trace: fbdevLock (call=1)
+trace: primarySetRegion (call=1)
+trace: fbdevLock (call=2)
+trace: primarySetRegion (call=2)
+trace: fbdevLock (call=3)
+trace: fbdevTestConfig (call=2)
+trace: fbdevAllocateBuffer (call=2)
+trace: dfb_fbdev_set_mode (call=2)
+trace: fbdevLock (call=4)
+trace: primarySetRegion (call=3)
+trace: fbdevLock (call=5)
+root@prime4:/data# echo "=== DFBDIG COUNTS ==="
+=== DFBDIG COUNTS ===
+root@prime4:/data# cat /tmp/dfbdig*.log 2>/dev/null | sort | uniq -c | sort 
+-rn | head -n 25
+      1 trace: system_get_info (call=1)
+      1 trace: primaryTestRegion (call=3)
+      1 trace: primaryTestRegion (call=2)
+      1 trace: primaryTestRegion (call=1)
+      1 trace: primarySetRegion (call=3)
+      1 trace: primarySetRegion (call=2)
+      1 trace: primarySetRegion (call=1)
+      1 trace: primaryInitScreen
+      1 trace: primaryInitLayer
+      1 trace: fbdevTestConfig (call=2)
+      1 trace: fbdevTestConfig (call=1)
+      1 trace: fbdevLock (call=5)
+      1 trace: fbdevLock (call=4)
+      1 trace: fbdevLock (call=3)
+      1 trace: fbdevLock (call=2)
+      1 trace: fbdevLock (call=1)
+      1 trace: fbdevInitPool
+      1 trace: fbdevAllocateBuffer (call=2)
+      1 trace: fbdevAllocateBuffer (call=1)
+      1 trace: dfb_fbdev_set_mode (call=2)
+      1 trace: dfb_fbdev_set_mode (call=1)
+      1 system_initialize: returning DFB_OK
+      1 step: surface_pool_init
+      1 step: orig_cmap SHMALLOC
+root@prime4:/data# echo "=== RBP_LOG ==="
+=== RBP_LOG ===
+root@prime4:/data# grep -v '<1106>:' /data/rbp-p.log 2>/dev/null | tail -n 2
+5
+user_space_rtc_init: Permission denied
+commandline read: ld-linux.so.3
+commandline read: /root/pdj/rbp
+root@prime4:/data# echo "=== RBP <1106> count ==="
+=== RBP <1106> count ===
+root@prime4:/data# grep -c '<1106>:' /data/rbp-p.log 2>/dev/null || echo 0
+0
+0
+root@prime4:/data# echo "=== SHIM LOGS ==="
+=== SHIM LOGS ===
+root@prime4:/data# tail -n 5 /tmp/fbshim-tsc.log /tmp/audioshim.log /tmp/kno
+bshim.log 2>&1
+==> /tmp/fbshim-tsc.log <==
+fbshim-tsc: ready model=rx3 dev=/dev/input/event0 (ILI2116 Touchscreen) abs=[0..800]x[0..1280] phys=800x1280 log=1280x800 rot=90 scale=fit proto=tsc2007
+
+==> /tmp/audioshim.log <==
+audioshim: writei #154501 dev=hw:0,0 ch=8 fmt=10 mix=0 frames=64 written=64 
+root@prime4:~# echo "=== PS ==="
+=== PS ===
+root@prime4:~# ps w | grep -E 'rbp|edb_streamd|usb-watch|edisksd|logind' | g
+rep -v grep
+root@prime4:~# echo "=== TOUCH LOG ==="
+=== TOUCH LOG ===
+root@prime4:~# cat /tmp/fbshim-tsc.log 2>&1 | tail -n 30
+fbshim-tsc: ready model=rx3 dev=/dev/input/event0 (ILI2116 Touchscreen) abs=[0..800]x[0..1280] phys=800x1280 log=1280x800 rot=270 scale=fit proto=tsc2007
+root@prime4:~# echo "=== INPUT DEVICES ==="
+=== INPUT DEVICES ===
+root@prime4:~# ls -la /dev/input/ 2>&1
+drwxr-xr-x    3 root     root           100 Dec 22 01:34 .
+drwxr-xr-x   14 root     root          3440 Dec 22 01:38 ..
+drwxr-xr-x    2 root     root            80 Dec 22 01:34 by-path
+crw-rw----    1 root     input      13,  64 Dec 22 01:34 event0
+crw-rw----    1 root     input      13,  65 Dec 22 01:34 event1
+root@prime4:~# cat /proc/bus/input/devices 2>&1
+I: Bus=0018 Vendor=0000 Product=0000 Version=0000
+N: Name="ILI2116 Touchscreen"
+P: Phys=
+S: Sysfs=/devices/platform/ff160000.i2c/i2c-4/4-0041/input/input0
+U: Uniq=
+H: Handlers=event0 
+B: PROP=0
+B: EV=b
+B: KEY=400 0 0 0 0 0 0 0 0 0 0
+B: ABS=2608000 3
+
+I: Bus=0019 Vendor=0001 Product=0001 Version=0100
+N: Name="gpio-keys"
+P: Phys=gpio-keys/input0
+S: Sysfs=/devices/platform/gpio-keys/input/input1
+U: Uniq=
+H: Handlers=kbd event1 
+B: PROP=0
+B: EV=3
+B: KEY=100000 0 0 0
+
+root@prime4:~# echo "=== POWER / SYSTEMD ==="
+=== POWER / SYSTEMD ===
+root@prime4:~# grep -v '^#' /etc/systemd/logind.conf 2>&1 | grep -v '^$'
+grep: /etc/systemd/logind.conf: No such file or directory
+root@prime4:~# systemctl list-units --all 2>/dev/null | grep -iE 'power|logi
+nd|button|edisk|engine|inmusic|sd-mux'
+  enginex-mod-dual-os-switch-start-dnqvj0l781011.scope                                                                  loaded    active   running   EngineX Mod dual-os-switch (start)
+  az01-power-button.service                                                                                             loaded    active   running   AZ01 power button emergency shutdown service
+  edisksd.service                                                                                                       loaded    inactive dead      Disk mounting service
+  engine-guardian.service                                                                                               loaded    active   running   EngineX boot safety and diagnostic report export
+  engine.service                                                                                                        loaded    inactive dead      Engine
+  enginex-debloat.service                                                                                               loaded    active   exited    EngineX IRQ, networking and firmware script corrections
+  enginex-perf-tune.service                                                                                             loaded    inactive dead      EngineX RK3288 dynamic clocks, storage read-ahead and USB power
+  enginex-prepare.service                                                                                               loaded    active   exited    Prepare persistent EngineX OS access
+  enginex-rkb.service                                                                                                   loaded    active   running   EngineX Optional Dual-OS Runtime
+  enginex-sc6000-touch.service                                                                                          loaded    inactive dead      Recover a failed SC6000 touchscreen probe before Engine opens the device
+  enginex-sd-highspeed.service                                                                                          loaded    inactive dead      EngineX RK3288 SD card High Speed setup
+  enginex-sshd.service                                                                                                  loaded    active   running   EngineX OS public key SSH
+  enginex-storage-discover.service                                                                                      loaded    active   exited    EngineX SD-first coldplug discovery
+  enginex-storage@mmcblk0p6.service                                                                                     loaded    active   exited    EngineX storage worker for mmcblk0p6
+  enginex-storage@mmcblk0p7.service                                                                                     loaded    active   exited    EngineX storage worker for mmcblk0p7
+  enginex-storage@mmcblk1p1.service                                                                                     loaded    active   exited    EngineX storage worker for mmcblk1p1
+  enginex-storage@sda1.service                                                                                          loaded    active   exited    EngineX storage worker for sda1
+  enginex-storage@sdb1.service                                                                                          loaded    active   exited    EngineX storage worker for sdb1
+  stream-sync.service                                                                                                   loaded    active   running   EngineX On-Device Stream Sync & CPU3 Audio Analyzer Console
+  enginex-background.slice                                                                                              loaded    active   active    EngineX background work on CPU3
+  enginex.slice                                                                                                         loaded    active   active    Slice /enginex
+  enginex.target                                                                                                        loaded    active   active    EngineX OS services
+root@prime4:~# find /sys -iname '*pwr*' -o -iname '*power*key*' -o -iname '*
+gpio*key*' 2>/dev/null | head -n 30
+/sys/devices/platform/gpio-keys
+/sys/devices/platform/emmc-pwrseq
+/sys/devices/platform/ff650000.i2c/i2c-0/0-0051/consumer:platform:sdio-pwrseq
+/sys/devices/platform/sdio-pwrseq
+/sys/devices/platform/pinctrl/ff7b0000.gpio/consumer:platform:sdio-pwrseq
+/sys/devices/platform/pinctrl/consumer:platform:sdio-pwrseq
+/sys/devices/platform/pinctrl/consumer:platform:gpio-keys
+/sys/devices/platform/pinctrl/consumer:platform:emmc-pwrseq
+/sys/devices/platform/pinctrl/ff7a0000.gpio/consumer:platform:emmc-pwrseq
+/sys/devices/virtual/devlink/platform:ff7a0000.gpio--platform:emmc-pwrseq
+/sys/devices/virtual/devlink/platform:pinctrl--platform:sdio-pwrseq
+/sys/devices/virtual/devlink/i2c:0-0051--platform:sdio-pwrseq
+/sys/devices/virtual/devlink/platform:pinctrl--platform:emmc-pwrseq
+/sys/devices/virtual/devlink/platform:ff7b0000.gpio--platform:sdio-pwrseq
+/sys/devices/virtual/devlink/platform:pinctrl--platform:gpio-keys
+/sys/class/devlink/platform:ff7a0000.gpio--platform:emmc-pwrseq
+/sys/class/devlink/platform:pinctrl--platform:sdio-pwrseq
+/sys/class/devlink/i2c:0-0051--platform:sdio-pwrseq
+/sys/class/devlink/platform:pinctrl--platform:emmc-pwrseq
+/sys/class/devlink/platform:ff7b0000.gpio--platform:sdio-pwrseq
+/sys/class/devlink/platform:pinctrl--platform:gpio-keys
+/sys/firmware/devicetree/base/dwmmc@ff0f0000/mmc-pwrseq
+/sys/firmware/devicetree/base/gpio-keys
+/sys/firmware/devicetree/base/emmc-pwrseq
+/sys/firmware/devicetree/base/dwmmc@ff0d0000/mmc-pwrseq
+/sys/firmware/devicetree/base/sdio-pwrseq
+/sys/firmware/devicetree/base/pinctrl/sdio1/sdio1-pwr
+/sys/firmware/devicetree/base/pinctrl/sdio1/sdio1-bkpwr
+/sys/firmware/devicetree/base/pinctrl/reboot/pwr-off-delay
+/sys/firmware/devicetree/base/pinctrl/sata/sata-pwr
+root@prime4:~# echo "=== STORAGE / PARTITIONS ==="
+=== STORAGE / PARTITIONS ===
+root@prime4:~# cat /proc/partitions 2>&1
+major minor  #blocks  name
+
+   1        0      16384 ram0
+ 179        0    7636800 mmcblk0
+ 179        1         64 mmcblk0p1
+ 179        2          8 mmcblk0p2
+ 179        3        384 mmcblk0p3
+ 179        4       4096 mmcblk0p4
+ 179        5       4096 mmcblk0p5
+ 179        6     512000 mmcblk0p6
+ 179        7    7116079 mmcblk0p7
+ 179       32       4096 mmcblk0boot0
+ 179       64       4096 mmcblk0boot1
+ 179       96  122167296 mmcblk1
+ 179       97  122150912 mmcblk1p1
+   8        0 1953514584 sda
+   8        1 1953510400 sda1
+   8       16  983040000 sdb
+   8       17  983038976 sdb1
+root@prime4:~# blkid 2>&1
+/dev/sda1: LABEL="DJ PD" UUID="EA86-0F29" BLOCK_SIZE="512" TYPE="exfat" PARTUUID="5ba1a7b0-01"
+/dev/sdb1: LABEL="PD CLUB" UUID="0EF9-9250" BLOCK_SIZE="512" TYPE="exfat" PARTUUID="44683072-01"
+/dev/mmcblk1p1: UUID="28D3-9597" BLOCK_SIZE="512" TYPE="exfat" PARTUUID="9e5edcf1-01"
+/dev/mmcblk0p4: PARTLABEL="splash" PARTUUID="cda9bf40-2c6d-224e-a662-f0a803794462"
+/dev/mmcblk0p2: PARTLABEL="env" PARTUUID="8f868bbe-d889-f84f-a64d-d077e73b4f09"
+/dev/mmcblk0p7: LABEL="az01-internal" UUID="753c288b-2336-42a2-9bcb-3cfae4355ba6" BLOCK_SIZE="4096" TYPE="ext4" PARTLABEL="data" PARTUUID="931ad49d-ad59-0849-833a-9bf00af5b60e"
+/dev/mmcblk0p5: PARTLABEL="recoverysplash" PARTUUID="e2b850e0-92ee-ca43-98ad-9aa4fbca8616"
+/dev/mmcblk0p3: PARTLABEL="uboot" PARTUUID="92e71b46-293b-0a4c-a6a2-3460c0119cbe"
+/dev/mmcblk0p1: PARTLABEL="uboot-spl" PARTUUID="3c7a21f6-7d1c-6949-8f05-88c0b9c0f0e6"
+/dev/mmcblk0p6: UUID="7e2dd712-bbf7-48d6-af7a-217be667abf5" BLOCK_SIZE="1024" TYPE="ext4" PARTLABEL="rootfs" PARTUUID="24d1deac-3434-1a4e-98d1-68ee2945a5f1"
+root@prime4:~# ls -la /sys/block/sd* /sys/block/mmcblk* 2>&1
+lrwxrwxrwx    1 root     root             0 Dec 22 01:34 /sys/block/mmcblk0 -> ../devices/platform/ff0f0000.dwmmc/mmc_host/mmc0/mmc0:0001/block/mmcblk0
+lrwxrwxrwx    1 root     root             0 Dec 22 01:34 /sys/block/mmcblk0boot0 -> ../devices/platform/ff0f0000.dwmmc/mmc_host/mmc0/mmc0:0001/block/mmcblk0/mmcblk0boot0
+lrwxrwxrwx    1 root     root             0 Dec 22 01:34 /sys/block/mmcblk0boot1 -> ../devices/platform/ff0f0000.dwmmc/mmc_host/mmc0/mmc0:0001/block/mmcblk0/mmcblk0boot1
+lrwxrwxrwx    1 root     root             0 Dec 22 01:34 /sys/block/mmcblk1 -> ../devices/platform/ff0c0000.dwmmc/mmc_host/mmc1/mmc1:0001/block/mmcblk1
+lrwxrwxrwx    1 root     root             0 Dec 22 01:34 /sys/block/sda -> ../devices/platform/ff500000.usb/usb3/3-1/3-1.4/3-1.4:1.0/host0/target0:0:0/0:0:0:0/block/sda
+lrwxrwxrwx    1 root     root             0 Dec 22 01:38 /sys/block/sdb -> ../devices/platform/ff500000.usb/usb3/3-1/3-1.6/3-1.6:1.0/host1/target1:0:0/1:0:0:0/block/sdb
+root@prime4:~# for b in /sys/block/mmcblk*; do [ -e "$b" ] && echo "$b type=
+$(cat $b/device/type 2>/dev/null) name=$(cat $b/device/name 2>/dev/null)"; d
+one
+/sys/block/mmcblk0 type=MMC name=DG4008
+/sys/block/mmcblk0boot0 type= name=
+/sys/block/mmcblk0boot1 type= name=
+/sys/block/mmcblk1 type=SD name=SD
+root@prime4:~# echo "sd-mux: $(cat /sys/bus/platform/devices/sd-mux/state 2>
+&1)"
+sd-mux: cat: can't open '/sys/bus/platform/devices/sd-mux/state': No such file or directory
+root@prime4:~# echo "=== MOUNTS & FS ==="
+=== MOUNTS & FS ===
+root@prime4:~# grep -E '/dev/(sd|mmcblk)|/media' /proc/mounts 2>&1
+tmpfs /media tmpfs rw 0 0
+/dev/mmcblk0p7 /data ext4 rw,relatime 0 0
+/dev/mmcblk0p7 /media/az01-internal ext4 rw,relatime 0 0
+/dev/mmcblk0p7 /var/lib ext4 rw,relatime 0 0
+/dev/mmcblk0p7 /etc/shadow ext4 rw,relatime 0 0
+/dev/sda1 /media/DJ\040PD exfat rw,nosuid,nodev,noexec,relatime,nosymfollow,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro 0 0
+/dev/mmcblk1p1 /media/28D3-9597 exfat rw,nosuid,nodev,noexec,relatime,nosymfollow,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro 0 0
+devtmpfs /media/az01-internal/rbx3-run/dev devtmpfs rw,relatime,size=1025904k,nr_inodes=188344,mode=755 0 0
+proc /media/az01-internal/rbx3-run/proc proc rw,relatime 0 0
+sysfs /media/az01-internal/rbx3-run/sys sysfs rw,nosuid,nodev,noexec,relatime 0 0
+tmpfs /media/az01-internal/rbx3-run/tmp tmpfs rw,nosuid,nodev,nr_inodes=1048576 0 0
+tmpfs /media/az01-internal/rbx3-run/etc/resolv.conf tmpfs rw,nosuid,nodev,size=413024k,nr_inodes=819200,mode=755 0 0
+/dev/root /media/az01-internal/rbx3-run/etc/hosts ext4 ro,relatime 0 0
+/dev/root /media/az01-internal/rbx3-run/etc/ssl/certs ext4 ro,relatime 0 0
+/dev/sda1 /media/usb1/sda1 exfat rw,noatime,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro 0 0
+/dev/sda1 /data/rbx3-run/media/usb1/sda1 exfat rw,noatime,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro 0 0
+/dev/sda1 /media/az01-internal/rbx3-run/media/usb1/sda1 exfat rw,noatime,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro 0 0
+root@prime4:~# cat /proc/filesystems 2>&1 | grep -v nodev
+        ext3
+        ext4
+        ext2
+        squashfs
+        vfat
+        msdos
+        exfat
+        iso9660
+        hfsplus
+        hfs
+        ntfs3
+        fuseblk
+        udf
+root@prime4:~# ls -la /tmp/udev_* /media /media/usb1 /media/usb2 /data/rbx3-
+run/media/usb1 /data/rbx3-run/media/usb2 2>&1
+prw-rw-rw-    1 root     root             0 Dec 22 01:37 /tmp/udev_usb1
+prw-rw-rw-    1 root     root             0 Dec 22 01:37 /tmp/udev_usb2
+prw-rw-rw-    1 root     root             0 Dec 22 01:37 /tmp/udev_usbctn1
+prw-rw-rw-    1 root     root             0 Dec 22 01:37 /tmp/udev_usbctn2
+
+/data/rbx3-run/media/usb1:
+drwxr-xr-x    3 root     root          4096 Dec 22 01:00 .
+drwxr-xr-x    6 root     root          4096 Dec 22 00:45 ..
+drwxr-xr-x   10 root     root        131072 Dec 22 01:35 sda1
+
+/data/rbx3-run/media/usb2:
+drwxr-xr-x    2 root     root          4096 Dec 22 00:45 .
+drwxr-xr-x    6 root     root          4096 Dec 22 00:45 ..
+
+/media:
+drwxrwxrwt    7 root     root           140 Dec 22 01:37 .
+drwxr-xr-x   20 root     root          1024 Nov 24 10:28 ..
+drwxr-xr-x    7 root     root        131072 Dec 22 01:35 28D3-9597
+drwxr-xr-x   10 root     root        131072 Dec 22 01:35 DJ PD
+drwxr-xr-x   25 root     root          4096 Dec 22 01:37 az01-internal
+drwxr-xr-x    3 root     root            60 Dec 22 01:37 usb1
+drwxr-xr-x    2 root     root            40 Dec 22 01:37 usb2
+
+/media/usb1:
+drwxr-xr-x    3 root     root            60 Dec 22 01:37 .
+drwxrwxrwt    7 root     root           140 Dec 22 01:37 ..
+drwxr-xr-x   10 root     root        131072 Dec 22 01:35 sda1
+
+/media/usb2:
+drwxr-xr-x    2 root     root            40 Dec 22 01:37 .
+drwxrwxrwt    7 root     root           140 Dec 22 01:37 ..
+root@prime4:~# echo "=== USBWATCH LOG ==="
+=== USBWATCH LOG ===
+root@prime4:~# cat /data/usbwatch.log 2>&1 | tail -n 50
+2026-12-21 17:51:40 7609 notify: FAILED to write 'mount /media/usb1/sda1' (rbp down?)
+2026-12-21 17:51:40 7609 attach: notified native mount /media/usb1/sda1
+2026-12-21 18:01:01 1468 === usb-watch start ===
+2026-12-21 18:01:01 1485 === usb-watch run: mode=all buses=[3 4], poll 1s ===
+2026-12-21 18:01:01 1485 attach: detected sda (mode=all)
+2026-12-21 18:01:01 1485 attach: mounted /dev/sda1 (exfat) -> /media/usb1/sda1
+2026-12-21 18:01:02 1485 attach: chroot bind ok (/data/rbx3-run/media/usb1/sda1)
+2026-12-21 18:01:02 1485 notify: FAILED to write 'umount /media/usb1/sda1' (rbp down?)
+2026-12-21 18:01:02 1485 notify: FAILED to write 'mount /media/usb1/sda1' (rbp down?)
+2026-12-21 18:01:02 1485 attach: notified native mount /media/usb1/sda1
+2026-12-21 18:12:05 1623 === usb-watch start ===
+2026-12-21 18:12:05 1626 === usb-watch run: mode=all buses=[3 4], poll 1s ===
+2026-12-21 18:12:05 1626 attach: detected sda (mode=all)
+2026-12-21 18:12:05 1626 attach: mounted /dev/sda1 (exfat) -> /media/usb1/sda1
+2026-12-21 18:12:05 1626 attach: chroot bind ok (/data/rbx3-run/media/usb1/sda1)
+2026-12-21 18:12:05 1626 notify: FAILED to write 'umount /media/usb1/sda1' (rbp down?)
+2026-12-21 18:12:06 1626 notify: FAILED to write 'mount /media/usb1/sda1' (rbp down?)
+2026-12-21 18:12:06 1626 attach: notified native mount /media/usb1/sda1
+2026-12-21 18:17:55 1449 === usb-watch start ===
+2026-12-21 18:17:55 1465 === usb-watch run: mode=all buses=[3 4], poll 1s ===
+2026-12-21 18:17:55 1465 attach: detected sda (mode=all)
+2026-12-21 18:17:55 1465 attach: mounted /dev/sda1 (exfat) -> /media/usb1/sda1
+2026-12-21 18:17:55 1465 attach: chroot bind ok (/data/rbx3-run/media/usb1/sda1)
+2026-12-21 18:17:55 1465 notify: FAILED to write 'umount /media/usb1/sda1' (rbp down?)
+2026-12-21 18:17:55 1465 notify: FAILED to write 'mount /media/usb1/sda1' (rbp down?)
+2026-12-21 18:17:55 1465 attach: notified native mount /media/usb1/sda1
+2026-12-22 01:00:49 5802 === usb-watch start ===
+2026-12-22 01:00:49 5805 === usb-watch run: mode=all buses=[3 4], poll 1s ===
+2026-12-22 01:00:49 5805 attach: detected sda (mode=all)
+2026-12-22 01:00:49 5805 attach: mounted /dev/sda1 (exfat) -> /media/usb1/sda1
+2026-12-22 01:00:49 5805 attach: chroot bind ok (/data/rbx3-run/media/usb1/sda1)
+2026-12-22 01:00:49 5805 notify: FAILED to write 'umount /media/usb1/sda1' (rbp down?)
+2026-12-22 01:00:49 5805 notify: FAILED to write 'mount /media/usb1/sda1' (rbp down?)
+2026-12-22 01:00:49 5805 attach: notified native mount /media/usb1/sda1
+2026-12-22 01:27:46 1491 === usb-watch start ===
+2026-12-22 01:27:46 1507 === usb-watch run: mode=all buses=[3 4], poll 1s ===
+2026-12-22 01:27:46 1507 attach: detected sda (mode=all)
+2026-12-22 01:27:46 1507 attach: mounted /dev/sda1 (exfat) -> /media/usb1/sda1
+2026-12-22 01:27:46 1507 attach: chroot bind ok (/data/rbx3-run/media/usb1/sda1)
+2026-12-22 01:27:46 1507 notify: FAILED to write 'umount /media/usb1/sda1' (rbp down?)
+2026-12-22 01:27:46 1507 notify: FAILED to write 'mount /media/usb1/sda1' (rbp down?)
+2026-12-22 01:27:46 1507 attach: notified native mount /media/usb1/sda1
+2026-12-22 01:37:08 1496 === usb-watch start ===
+2026-12-22 01:37:08 1512 === usb-watch run: mode=all buses=[3 4], poll 1s ===
+2026-12-22 01:37:08 1512 attach: detected sda (mode=all)
+2026-12-22 01:37:08 1512 attach: mounted /dev/sda1 (exfat) -> /media/usb1/sda1
+2026-12-22 01:37:08 1512 attach: chroot bind ok (/data/rbx3-run/media/usb1/sda1)
+2026-12-22 01:37:08 1512 notify: FAILED to write 'umount /media/usb1/sda1' (
+root@prime4:~# chown -R 0:0 /data/enginex/rkb
+root@prime4:~# chmod 0755 /data/enginex/rkb/launch.sh /data/enginex/rkb/stop
+.sh /data/enginex/rkb/assets/*
+root@prime4:~# /data/enginex/rkb/assets/powerbtn --check
+powerbtn: found /dev/input/event1 (gpio-keys)
+root@prime4:~# 
+── połączono ponownie ──
+root@prime4:~# cat /data/powerbtn.log 2>&1 | tail -n 10
+[2026-12-22 02:00:36] watching /dev/input/event1 (gpio-keys) for KEY_POWER(116)
+root@prime4:~# sh /data/enginex/rkb/assets/usb-watch.sh status
+mode: all
+timeout_mode: none
+pid: 1545
+devs: sda sdb mmcblk1 
+usb1 mounted: yes (chroot: yes)
+usb2 mounted: yes (chroot: yes)
+--- state ---
+slot1=sda
+slot1_notified=0
+slot1_rb=0
+slot2=sdb
+slot2_notified=0
+slot2_rb=0
+mounted=2
+ejected=0
+0
+ejecting=0
+--- log tail ---
+2026-12-22 01:37:08 1512 notify: FAILED to write 'mount /media/usb1/sda1' (rbp down?)
+2026-12-22 01:37:08 1512 attach: notified native mount /media/usb1/sda1
+2026-12-22 01:50:07 1549 === usb-watch start ===
+2026-12-22 01:50:07 1552 === usb-watch run: mode=all buses=[3 4], poll 1s ===
+2026-12-22 01:50:07 1552 attach: detected sda (mode=all)
+2026-12-22 01:50:08 1552 attach: mounted /dev/sda1 (exfat) -> /media/usb1/sda1
+2026-12-22 01:50:08 1552 attach: chroot bind ok (/data/xz-run/media/usb1/sda1)
+2026-12-22 01:50:08 1552 notify: FAILED to write 'umount /media/usb1/sda1' (rbp down?)
+2026-12-22 01:50:08 1552 notify: FAILED to write 'mount /media/usb1/sda1' (rbp down?)
+2026-12-22 01:50:08 1552 attach: notified native mount /media/usb1/sda1
+2026-12-22 02:00:37 1528 === usb-watch start ===
+2026-12-22 02:00:37 1545 === usb-watch run: mode=all chroot=/data/rbx3-run timeout_mode=none poll=1s ===
+2026-12-22 02:00:37 1545 attach[usb1]: trying sda (mode=all)
+2026-12-22 02:00:37 1545 attach: bind-reused EngineX mount '/media/DJ PD' (/dev/sda1) -> /media/usb1/sda1
+2026-12-22 02:00:37 1545 attach[usb1]: chroot bind ok (/data/rbx3-run/media/usb1/sda1)
+2026-12-22 02:00:37 1545 notify[usb1]: udev_usb1 not open by rbp yet — will retry
+2026-12-22 02:00:37 1545 attach[usb2]: trying sdb (mode=all)
+2026-12-22 02:00:37 1545 attach: bind-reused EngineX mount '/media/PD CLUB' (/dev/sdb1) -> /media/usb2/sda1
+2026-12-22 02:00:37 1545 attach[usb2]: chroot bind ok (/data/rbx3-run/media/usb2/sda1)
+2026-12-22 02:00:37 1545 notify[usb2]: udev_usb2 not open by rbp yet — will retry
+root@prime4:~# cat /tmp/fbshim-tsc.log 2>&1 | tail -n 25
+fbshim-tsc: ready model=rx3 dev=/dev/input/event0 (ILI2116 Touchscreen) abs=[0..800]x[0..1280] phys=800x1280 log=1280x800 rot=270 scale=fit proto=tsc2007
+root@prime4:~# 

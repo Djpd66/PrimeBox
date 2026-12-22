@@ -603,7 +603,8 @@ run() {
       fi
     fi
 
-    ej_cnt=$(grep -c '.' "$EJECTED_FILE" 2>/dev/null || echo 0)
+    ej_cnt=$(grep -c '.' "$EJECTED_FILE" 2>/dev/null || true)
+    [ -n "$ej_cnt" ] || ej_cnt=0
     write_state "$cur1" "$notif1" "$cur2" "$notif2" "$ej_cnt" 0
     last_rbp=$rbp
     sleep "$POLL"
