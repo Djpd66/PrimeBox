@@ -40,6 +40,7 @@
 #undef openat64
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
@@ -133,7 +134,7 @@ static void tlog(const char *fmt, ...)
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     if (n > 0) {
-        int fd = real_open("/tmp/fbshim-tsc.log", O_WRONLY | O_CREAT | O_APPEND);
+        int fd = real_openat(AT_FDCWD, "/tmp/fbshim-tsc.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (fd >= 0) {
             size_t len = (size_t)(n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1);
             (void)real_write(fd, buf, len);
@@ -530,6 +531,10 @@ static int open_touch_evdev(void)
                                   &g_xmin, &g_xmax, &g_ymin, &g_ymax,
                                   g_evdev_name, sizeof(g_evdev_name));
         if (fd >= 0) return fd;
+        const char *ex = getenv("TOUCH_MAX_X");
+        const char *ey = getenv("TOUCH_MAX_Y");
+        if (ex && db_atoi(ex) > 0) { g_xmin = 0; g_xmax = db_atoi(ex) - 1; }
+        if (ey && db_atoi(ey) > 0) { g_ymin = 0; g_ymax = db_atoi(ey) - 1; }
         return real_open(g_evdev_path, O_RDWR);
     }
 
@@ -727,6 +732,12 @@ static void *reader_thread(void *arg)
     memset(slot_x, 0, sizeof(slot_x));
     memset(slot_y, 0, sizeof(slot_y));
 
+    /* Protect rbp if a touch fd is ever closed via raw syscall (bypassing close()). */
+    sigset_t pipe_set;
+    sigemptyset(&pipe_set);
+    sigaddset(&pipe_set, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_set, NULL);
+
     for (;;) {
         ssize_t n = real_read(evfd, &ev, sizeof(ev));
         if (n != (ssize_t)sizeof(ev)) {
@@ -737,6 +748,17 @@ static void *reader_thread(void *arg)
                      (int)n, (int)sizeof(ev), errno);
                 diag_errs++;
             }
+            if (last_flag > 0) {
+                push_touch(0, last_x, last_y);
+                last_flag = 0;
+            }
+            btn_touch_down = 0;
+            st_has_xy = 0;
+            active_slot = -1;
+            cur_slot = 0;
+            mt_seen = 0;
+            memset(slot_down, 0, sizeof(slot_down));
+            memset(slot_has_xy, 0, sizeof(slot_has_xy));
             real_close(evfd);
             evfd = -1;
             while (evfd < 0) {
@@ -779,6 +801,7 @@ static void *reader_thread(void *arg)
                             active_slot = cur_slot;
                     } else {
                         slot_down[cur_slot] = 0;
+                        slot_has_xy[cur_slot] = 0;
                         if (cur_slot == active_slot) {
                             active_slot = -1;
                             for (int s = 0; s < MAX_MT_SLOTS; s++) {
@@ -953,11 +976,22 @@ static int tsc_open_impl(int is_ak, int flags)
 
 /* ============ entry points ============ */
 
+static void track_regular_fd(int fd, const char *pathname)
+{
+    if (fd < 0 || fd >= MAX_TRACK_FDS)
+        return;
+    unsigned char gpio = (pathname && strstr(pathname, "gpiodrv")) ? 1 : 0;
+    pthread_mutex_lock(&g_touch_lock);
+    release_touch_fd_locked(fd);
+    is_gpio_fd[fd] = gpio;
+    pthread_mutex_unlock(&g_touch_lock);
+}
+
 int open(const char *pathname, int flags, ...)
 {
     mode_t mode = 0;
     va_list ap;
-    if (flags & (O_CREAT | O_TMPFILE)) {
+    if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) {
         va_start(ap, flags);
         mode = va_arg(ap, mode_t);
         va_end(ap);
@@ -971,8 +1005,7 @@ int open(const char *pathname, int flags, ...)
     if (is_ak_path(pathname))
         return tsc_open_impl(1, flags);
     int fd = real_openat(AT_FDCWD, pathname, flags, mode);
-    if (fd >= 0 && fd < MAX_TRACK_FDS && pathname && strstr(pathname, "gpiodrv"))
-        is_gpio_fd[fd] = 1;
+    track_regular_fd(fd, pathname);
     return fd;
 }
 
@@ -980,7 +1013,7 @@ int open64(const char *pathname, int flags, ...)
 {
     mode_t mode = 0;
     va_list ap;
-    if (flags & (O_CREAT | O_TMPFILE)) {
+    if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) {
         va_start(ap, flags);
         mode = va_arg(ap, mode_t);
         va_end(ap);
@@ -994,8 +1027,7 @@ int open64(const char *pathname, int flags, ...)
     if (is_ak_path(pathname))
         return tsc_open_impl(1, flags);
     int fd = real_openat(AT_FDCWD, pathname, flags | O_LARGEFILE, mode);
-    if (fd >= 0 && fd < MAX_TRACK_FDS && pathname && strstr(pathname, "gpiodrv"))
-        is_gpio_fd[fd] = 1;
+    track_regular_fd(fd, pathname);
     return fd;
 }
 
@@ -1003,7 +1035,7 @@ int openat(int dirfd, const char *pathname, int flags, ...)
 {
     mode_t mode = 0;
     va_list ap;
-    if (flags & (O_CREAT | O_TMPFILE)) {
+    if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) {
         va_start(ap, flags);
         mode = va_arg(ap, mode_t);
         va_end(ap);
@@ -1017,8 +1049,7 @@ int openat(int dirfd, const char *pathname, int flags, ...)
     if (is_ak_path(pathname))
         return tsc_open_impl(1, flags);
     int fd = real_openat(dirfd, pathname, flags, mode);
-    if (fd >= 0 && fd < MAX_TRACK_FDS && pathname && strstr(pathname, "gpiodrv"))
-        is_gpio_fd[fd] = 1;
+    track_regular_fd(fd, pathname);
     return fd;
 }
 
@@ -1026,7 +1057,7 @@ int openat64(int dirfd, const char *pathname, int flags, ...)
 {
     mode_t mode = 0;
     va_list ap;
-    if (flags & (O_CREAT | O_TMPFILE)) {
+    if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) {
         va_start(ap, flags);
         mode = va_arg(ap, mode_t);
         va_end(ap);
@@ -1040,8 +1071,7 @@ int openat64(int dirfd, const char *pathname, int flags, ...)
     if (is_ak_path(pathname))
         return tsc_open_impl(1, flags);
     int fd = real_openat(dirfd, pathname, flags | O_LARGEFILE, mode);
-    if (fd >= 0 && fd < MAX_TRACK_FDS && pathname && strstr(pathname, "gpiodrv"))
-        is_gpio_fd[fd] = 1;
+    track_regular_fd(fd, pathname);
     return fd;
 }
 
