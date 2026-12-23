@@ -349,16 +349,15 @@ Mod Tratosca/rx3-toolkit (TYLKO XDJ-RX3 — NIGDY nie laduje sie na XDJ-XZ):
     Ponowne wlaczenie: rm -f /data/rx3-toolkit.off
 
 Przyciski ekranowe HUD (OBIE konsole: XDJ-RX3 i XDJ-XZ):
-  - Pasek na srodku gornej krawedzi ekranu (nie zaslania przycisku INFO):
-      * USB1/SD1 oraz USB2/SD2 — bezpieczne odmontowanie (2x klik w ciagu 4s;
-        klikniecie poza przyciskiem anuluje).
-      * INT (klodka) — dysk wewnetrzny SATA Prime 4; podwojnie zablokowany
-        przed odmontowaniem (zarowno w GUI, jak i w usb-watch.sh).
-      * SET (trybik) — otwiera menu UTILITY/Ustawienia na XDJ-RX3 i XDJ-XZ
-        (bez koniecznosci pamietania skrotu na obudowie).
-      * + (rozwijany pasek sekcji) — szybki dostep do przyciskow XDJ-RX3/XZ
-        bez dedykowanego klawisza na Prime 4: SRC (SOURCE), INFO, TAG (Tag List),
-        LNK (LINK), RB (Rekordbox MIDI) oraz MIC (klik poza menu zamyka).
+  - Czysty pasek na srodku gornej krawedzi ekranu (nie zaslania przycisku INFO):
+      * Staly gorny pasek: tylko [+] (menu) oraz [SET] (trybik — otwiera menu
+        UTILITY/Ustawienia na XDJ-RX3 i XDJ-XZ).
+      * Po kliknieciu [+] — wiersz 2: sekcje bez dedykowanego klawisza na Prime 4:
+        SRC (SOURCE), INFO, TAG (Tag List), LNK (LINK), RB (Rekordbox MIDI), MIC.
+      * Po kliknieciu [+] — wiersz 3 (tylko gdy nosnik jest podlaczony):
+        USB1/SD1 oraz USB2/SD2 — bezpieczne odmontowanie (2x klik w ciagu 4s;
+        klik poza menu anuluje); INT (klodka) — dysk wewnetrzny SATA Prime 4
+        podwojnie zablokowany przed odmontowaniem.
   - Konfiguracja w /data/enginex/rkb/profile:
       DUALBOOT_HUD=1                    (0 = ukryj pasek)
       DUALBOOT_HUD_POS=top-center       (top-center | top-right | top-left | bottom-right)

@@ -489,6 +489,17 @@ attach_slot() {
     log "attach[usb$slot]: chroot bind ok ($ch_mnt)"
   fi
 
+  # Phase 1 instant Engine DJ playlists: expose playlists/beatgrids/cues BEFORE first notify
+  if [ "$DUALBOOTDENONENGINE_AUTO_ANALYZE" = "1" ] && [ -n "$ENG2RB_BIN" ] && [ -x "$ENG2RB_BIN" ] \
+     && has_engine_mdb "$mnt" \
+     && [ ! -e "$mnt/DUALBOOTDENONENGINE-WAVE-OFF" ] && [ ! -e "$mnt/ENGINEX-RB-OFF" ]; then
+    if ! eng2rb_any_running; then
+      if try_fast_playlists_sync "$slot"; then
+        apply_shadow_mount "$slot" >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
+
   # Fast path: skip redundant umount+wait on clean first attach
   if [ "$was_mounted" -eq 1 ]; then
     if notify_slot "$slot" "umount $mnt"; then
@@ -520,6 +531,63 @@ eng2rb_shadow_base() {
 }
 
 eng2rb_shadow_dir_file() { echo "/tmp/eng2rb.usb$1.shadow"; }
+eng2rb_phase_file()      { echo "/tmp/eng2rb.usb$1.phase"; }
+
+has_engine_mdb() {
+  _mnt=$1
+  [ -d "$_mnt" ] || return 1
+  if [ -f "$_mnt/Engine Library/Database2/m.db" ] || [ -f "$_mnt/Engine Library/m.db" ]; then
+    return 0
+  fi
+  for _ed in "$_mnt"/*; do
+    [ -d "$_ed" ] || continue
+    case "${_ed##*/}" in
+      [Ee][Nn][Gg][Ii][Nn][Ee]\ [Ll][Ii][Bb][Rr][Aa][Rr][Yy])
+        [ -f "$_ed/m.db" ] && return 0
+        for _d2 in "$_ed"/*; do
+          [ -d "$_d2" ] || continue
+          case "${_d2##*/}" in
+            [Dd][Aa][Tt][Aa][Bb][Aa][Ss][Ee]2)
+              for _mf in "$_d2"/*; do
+                [ -f "$_mf" ] || continue
+                case "${_mf##*/}" in
+                  [Mm].[Dd][Bb]) return 0 ;;
+                esac
+              done
+              ;;
+          esac
+        done
+        ;;
+    esac
+  done
+  return 1
+}
+
+eng2rb_slot_running() {
+  _pf=$(eng2rb_pid_file "$1")
+  [ -f "$_pf" ] || return 1
+  _pid=$(cat "$_pf" 2>/dev/null || true)
+  [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null
+}
+
+eng2rb_any_running() {
+  eng2rb_slot_running 1 && return 0
+  eng2rb_slot_running 2 && return 0
+  return 1
+}
+
+shadow_pdb_ready() {
+  _sf=$(eng2rb_shadow_dir_file "$1")
+  [ -f "$_sf" ] || return 1
+  _sh=$(cat "$_sf" 2>/dev/null || true)
+  [ -n "$_sh" ] && [ -f "$_sh/upper/PIONEER/rekordbox/export.pdb" ]
+}
+
+bind_ro() {
+  mount --bind "$1" "$2" 2>/dev/null || return 1
+  mount -o remount,ro,bind "$2" 2>/dev/null || true
+  return 0
+}
 
 unmount_tree_under() {
   prefix=$1
@@ -613,7 +681,7 @@ stop_eng2rb_for_slot() {
       esac
     done
   fi
-  rm -f "$pf" "$rf" "$rf".tmp.* 2>/dev/null || true
+  rm -f "$pf" "$rf" "$rf".tmp.* "$(eng2rb_phase_file "$slot")" 2>/dev/null || true
 }
 
 track_open_on_mount() {
@@ -635,8 +703,33 @@ track_open_on_mount() {
   return 1
 }
 
-maybe_start_eng2rb() {
+try_fast_playlists_sync() {
   slot=$1
+  mnt=$(slot_mnt "$slot")
+  shdir=$(eng2rb_shadow_base "$slot")
+  upper="$shdir/upper"
+  mkdir -p "$upper" 2>/dev/null || {
+    log "eng2rb[usb$slot]: fast-playlists cannot create shadow dir $upper"
+    return 1
+  }
+  echo "$shdir" > "$(eng2rb_shadow_dir_file "$slot")"
+  rc=0
+  if [ "$TIMEOUT_MODE" != "none" ]; then
+    run_with_timeout 15 "$ENG2RB_BIN" "$mnt" --out-root "$upper" --fast-playlists >> "$LOG" 2>&1 || rc=$?
+  else
+    "$ENG2RB_BIN" "$mnt" --out-root "$upper" --fast-playlists >> "$LOG" 2>&1 || rc=$?
+  fi
+  if [ "$rc" -eq 0 ] && [ -f "$upper/PIONEER/rekordbox/export.pdb" ]; then
+    log "eng2rb[usb$slot]: fast-playlists READY ($mnt -> $upper)"
+    return 0
+  fi
+  log "eng2rb[usb$slot]: fast-playlists rc=$rc on $mnt"
+  return 1
+}
+
+start_eng2rb_phase() {
+  slot=$1
+  phase=$2 # 1 = fast-playlists, 2 = full waveform analysis
   mnt=$(slot_mnt "$slot")
   [ "$DUALBOOTDENONENGINE_AUTO_ANALYZE" = "1" ] || return 0
   [ -n "$ENG2RB_BIN" ] && [ -x "$ENG2RB_BIN" ] || return 0
@@ -653,12 +746,21 @@ maybe_start_eng2rb() {
     return 0
   }
   echo "$shdir" > "$(eng2rb_shadow_dir_file "$slot")"
+  echo "$phase" > "$(eng2rb_phase_file "$slot")"
   pf=$(eng2rb_pid_file "$slot")
   rf=$(eng2rb_rc_file "$slot")
   rm -f "$rf" 2>/dev/null || true
+  extra_flag=""
+  [ "$phase" = "1" ] && extra_flag="--fast-playlists"
   (
     rc=0
-    if command -v ionice >/dev/null 2>&1 && command -v nice >/dev/null 2>&1; then
+    if [ "$phase" = "1" ]; then
+      if [ -n "$extra_flag" ]; then
+        "$ENG2RB_BIN" "$mnt" --out-root "$upper" "$extra_flag" >> "$LOG" 2>&1 || rc=$?
+      else
+        "$ENG2RB_BIN" "$mnt" --out-root "$upper" >> "$LOG" 2>&1 || rc=$?
+      fi
+    elif command -v ionice >/dev/null 2>&1 && command -v nice >/dev/null 2>&1; then
       ionice -c 3 nice -n 15 "$ENG2RB_BIN" "$mnt" --out-root "$upper" >> "$LOG" 2>&1 || rc=$?
     elif command -v ionice >/dev/null 2>&1; then
       ionice -c 3 "$ENG2RB_BIN" "$mnt" --out-root "$upper" >> "$LOG" 2>&1 || rc=$?
@@ -670,7 +772,7 @@ maybe_start_eng2rb() {
     echo "$rc" > "$rf.tmp.$$" && mv -f "$rf.tmp.$$" "$rf"
   ) &
   echo $! > "$pf"
-  log "eng2rb[usb$slot]: started zero-write shadow analysis pid=$! ($mnt -> $upper)"
+  log "eng2rb[usb$slot]: started phase=$phase shadow analysis pid=$! ($mnt -> $upper)"
 }
 
 build_bind_shadow_view() {
@@ -688,10 +790,10 @@ build_bind_shadow_view() {
     [ "$name" = "PIONEER" ] && continue
     if [ -d "$entry" ]; then
       mkdir -p "$view/$name"
-      mount --bind -o ro "$entry" "$view/$name" 2>/dev/null || mount --bind "$entry" "$view/$name" 2>/dev/null || true
+      bind_ro "$entry" "$view/$name" || true
     elif [ -f "$entry" ]; then
       : > "$view/$name"
-      mount --bind -o ro "$entry" "$view/$name" 2>/dev/null || mount --bind "$entry" "$view/$name" 2>/dev/null || true
+      bind_ro "$entry" "$view/$name" || true
     fi
   done
 
@@ -703,10 +805,10 @@ build_bind_shadow_view() {
       case "$name" in rekordbox|USBANLZ) continue ;; esac
       if [ -d "$entry" ]; then
         mkdir -p "$view/PIONEER/$name"
-        mount --bind -o ro "$entry" "$view/PIONEER/$name" 2>/dev/null || mount --bind "$entry" "$view/PIONEER/$name" 2>/dev/null || true
+        bind_ro "$entry" "$view/PIONEER/$name" || true
       elif [ -f "$entry" ]; then
         : > "$view/PIONEER/$name"
-        mount --bind -o ro "$entry" "$view/PIONEER/$name" 2>/dev/null || mount --bind "$entry" "$view/PIONEER/$name" 2>/dev/null || true
+        bind_ro "$entry" "$view/PIONEER/$name" || true
       fi
     done
   fi
@@ -719,10 +821,10 @@ build_bind_shadow_view() {
       [ "$name" = "export.pdb" ] && continue
       if [ -d "$entry" ]; then
         mkdir -p "$view/PIONEER/rekordbox/$name"
-        mount --bind -o ro "$entry" "$view/PIONEER/rekordbox/$name" 2>/dev/null || true
+        bind_ro "$entry" "$view/PIONEER/rekordbox/$name" || true
       elif [ -f "$entry" ]; then
         : > "$view/PIONEER/rekordbox/$name"
-        mount --bind -o ro "$entry" "$view/PIONEER/rekordbox/$name" 2>/dev/null || true
+        bind_ro "$entry" "$view/PIONEER/rekordbox/$name" || true
       fi
     done
   fi
@@ -730,7 +832,7 @@ build_bind_shadow_view() {
     [ -f "$entry" ] || continue
     name=${entry##*/}
     : > "$view/PIONEER/rekordbox/$name"
-    mount --bind -o ro "$entry" "$view/PIONEER/rekordbox/$name" 2>/dev/null || mount --bind "$entry" "$view/PIONEER/rekordbox/$name" 2>/dev/null || return 1
+    bind_ro "$entry" "$view/PIONEER/rekordbox/$name" || return 1
   done
 
   # Merged PIONEER/USBANLZ: original Pxxx/<hash> + newly generated shadow Pxxx/<hash>
@@ -747,7 +849,7 @@ build_bind_shadow_view() {
         mkdir -p "$dst"
         # Lower runs first; upper overrides only missing hashes (preserve genuine RB ANLZ)
         if ! mountpoint -q "$dst" 2>/dev/null; then
-          mount --bind -o ro "$hdir" "$dst" 2>/dev/null || mount --bind "$hdir" "$dst" 2>/dev/null || true
+          bind_ro "$hdir" "$dst" || true
         fi
       done
     done
@@ -861,8 +963,8 @@ detach_both_slots() {
 write_state() {
   s1=$1; n1=$2; s2=$3; n2=$4; ej_cnt=$5; ejecting=$6
   rb1=0; rb2=0; i1=0; i2=0; sd1=0; sd2=0; rem=0
-  [ -n "$s1" ] && [ -f "$MNT1/PIONEER/rekordbox/export.pdb" ] && rb1=1
-  [ -n "$s2" ] && [ -f "$MNT2/PIONEER/rekordbox/export.pdb" ] && rb2=1
+  [ -n "$s1" ] && { [ -f "$MNT1/PIONEER/rekordbox/export.pdb" ] || [ -f "$CH_MNT1/PIONEER/rekordbox/export.pdb" ]; } && rb1=1
+  [ -n "$s2" ] && { [ -f "$MNT2/PIONEER/rekordbox/export.pdb" ] || [ -f "$CH_MNT2/PIONEER/rekordbox/export.pdb" ]; } && rb2=1
   if [ -n "$s1" ]; then
     if is_sd_card "$s1"; then sd1=1; fi
     if is_internal_drive "$s1"; then i1=1; else rem=$((rem + 1)); fi
@@ -896,8 +998,8 @@ EOF
 
 run() {
   log "=== usb-watch run: mode=$WATCH_MODE chroot=$CHROOT timeout_mode=$TIMEOUT_MODE poll=${POLL}s eng2rb=${ENG2RB_BIN:-none} auto_analyze=$DUALBOOTDENONENGINE_AUTO_ANALYZE ==="
-  cur1=""; notif1=0; fail1_ts=""; fail1_cnt=0; pend_ref1=0; pend_log1=0
-  cur2=""; notif2=0; fail2_ts=""; fail2_cnt=0; pend_ref2=0; pend_log2=0
+  cur1=""; notif1=0; fail1_ts=""; fail1_cnt=0; pend_ref1=0; pend_log1=0; need_eng1=0
+  cur2=""; notif2=0; fail2_ts=""; fail2_cnt=0; pend_ref2=0; pend_log2=0; need_eng2=0
   last_state_sig=""
   last_devs=""
   last_rbp=$(rbp_pid)
@@ -1022,13 +1124,13 @@ run() {
     if [ -n "$cur1" ]; then
       case " $all_devs " in
         *" $cur1 "*) : ;;
-        *) log "usb1: $cur1 unplugged"; detach_slot 1; cur1=""; notif1=0; pend_ref1=0 ;;
+        *) log "usb1: $cur1 unplugged"; detach_slot 1; cur1=""; notif1=0; pend_ref1=0; need_eng1=0 ;;
       esac
     fi
     if [ -n "$cur2" ]; then
       case " $all_devs " in
         *" $cur2 "*) : ;;
-        *) log "usb2: $cur2 unplugged"; detach_slot 2; cur2=""; notif2=0; pend_ref2=0 ;;
+        *) log "usb2: $cur2 unplugged"; detach_slot 2; cur2=""; notif2=0; pend_ref2=0; need_eng2=0 ;;
       esac
     fi
 
@@ -1066,11 +1168,19 @@ run() {
           rc=$?
           if [ $rc -eq 0 ]; then
             cur1="$d"; notif1=1; fail1_ts=""; pend_ref1=0
-            maybe_start_eng2rb 1
+            if has_engine_mdb "$MNT1" && ! shadow_pdb_ready 1; then
+              need_eng1=1
+            else
+              need_eng1=2
+            fi
             break
           elif [ $rc -eq 2 ]; then
             cur1="$d"; notif1=0; fail1_ts=""; pend_ref1=0
-            maybe_start_eng2rb 1
+            if has_engine_mdb "$MNT1" && ! shadow_pdb_ready 1; then
+              need_eng1=1
+            else
+              need_eng1=2
+            fi
             break
           else
             fail1_ts="$d"
@@ -1088,11 +1198,19 @@ run() {
           rc=$?
           if [ $rc -eq 0 ]; then
             cur2="$d"; notif2=1; fail2_ts=""; pend_ref2=0
-            maybe_start_eng2rb 2
+            if has_engine_mdb "$MNT2" && ! shadow_pdb_ready 2; then
+              need_eng2=1
+            else
+              need_eng2=2
+            fi
             break
           elif [ $rc -eq 2 ]; then
             cur2="$d"; notif2=0; fail2_ts=""; pend_ref2=0
-            maybe_start_eng2rb 2
+            if has_engine_mdb "$MNT2" && ! shadow_pdb_ready 2; then
+              need_eng2=1
+            else
+              need_eng2=2
+            fi
             break
           else
             fail2_ts="$d"
@@ -1113,9 +1231,14 @@ run() {
     rf1=$(eng2rb_rc_file 1)
     if [ -f "$rf1" ]; then
       erc1=$(cat "$rf1" 2>/dev/null || echo 1)
-      rm -f "$rf1" "$(eng2rb_pid_file 1)" 2>/dev/null || true
+      ep1=$(cat "$(eng2rb_phase_file 1)" 2>/dev/null || echo 2)
+      rm -f "$rf1" "$(eng2rb_pid_file 1)" "$(eng2rb_phase_file 1)" 2>/dev/null || true
       if [ "$erc1" = "0" ] && [ -n "$cur1" ]; then
         pend_ref1=1; pend_log1=0
+        [ "$ep1" = "1" ] && need_eng1=2
+      elif [ "$erc1" = "3" ] && [ -n "$cur1" ]; then
+        log "eng2rb[usb1]: deferred by lock contention — re-queued phase=$ep1"
+        need_eng1=$ep1
       else
         if [ "$erc1" = "1" ]; then
           log "eng2rb[usb1]: exited with error rc=1 (USB kept playable)"
@@ -1127,7 +1250,7 @@ run() {
       refresh_slot_for_eng2rb 1
       rrc=$?
       if [ $rrc -eq 0 ]; then
-        pend_ref1=0; pend_log1=0
+        pend_ref1=0; pend_log1=0; last_state_sig=""
       elif [ $rrc -eq 2 ] && [ "$pend_log1" -eq 0 ]; then
         log "eng2rb[usb1]: refresh deferred — audio track currently open on $MNT1"
         pend_log1=1
@@ -1137,9 +1260,14 @@ run() {
     rf2=$(eng2rb_rc_file 2)
     if [ -f "$rf2" ]; then
       erc2=$(cat "$rf2" 2>/dev/null || echo 1)
-      rm -f "$rf2" "$(eng2rb_pid_file 2)" 2>/dev/null || true
+      ep2=$(cat "$(eng2rb_phase_file 2)" 2>/dev/null || echo 2)
+      rm -f "$rf2" "$(eng2rb_pid_file 2)" "$(eng2rb_phase_file 2)" 2>/dev/null || true
       if [ "$erc2" = "0" ] && [ -n "$cur2" ]; then
         pend_ref2=1; pend_log2=0
+        [ "$ep2" = "1" ] && need_eng2=2
+      elif [ "$erc2" = "3" ] && [ -n "$cur2" ]; then
+        log "eng2rb[usb2]: deferred by lock contention — re-queued phase=$ep2"
+        need_eng2=$ep2
       else
         if [ "$erc2" = "1" ]; then
           log "eng2rb[usb2]: exited with error rc=1 (USB kept playable)"
@@ -1151,10 +1279,24 @@ run() {
       refresh_slot_for_eng2rb 2
       rrc=$?
       if [ $rrc -eq 0 ]; then
-        pend_ref2=0; pend_log2=0
+        pend_ref2=0; pend_log2=0; last_state_sig=""
       elif [ $rrc -eq 2 ] && [ "$pend_log2" -eq 0 ]; then
         log "eng2rb[usb2]: refresh deferred — audio track currently open on $MNT2"
         pend_log2=1
+      fi
+    fi
+
+    # Serialized eng2rb scheduler: NEVER launch both slots simultaneously (prevents lock drop).
+    # Prioritize phase 1 (--fast-playlists) over phase 2 (full waveform decode).
+    if ! eng2rb_any_running; then
+      if [ "$need_eng1" -eq 1 ] && [ -n "$cur1" ]; then
+        need_eng1=0; start_eng2rb_phase 1 1
+      elif [ "$need_eng2" -eq 1 ] && [ -n "$cur2" ]; then
+        need_eng2=0; start_eng2rb_phase 2 1
+      elif [ "$need_eng1" -eq 2 ] && [ -n "$cur1" ]; then
+        need_eng1=0; start_eng2rb_phase 1 2
+      elif [ "$need_eng2" -eq 2 ] && [ -n "$cur2" ]; then
+        need_eng2=0; start_eng2rb_phase 2 2
       fi
     fi
 

@@ -790,6 +790,7 @@ static int hud_handle_touch_down(int sx, int sy)
         }
         if (st.armed_slot == slot && st.armed_until_ms > now) {
             hud_write_req(DB_HUD_EJECT_REQ_PATH, (slot == 2) ? "2\n" : "1\n");
+            st.drawer_open = 0;
             st.armed_slot = 0;
             st.armed_until_ms = 0;
             db_hud_write_ui_state(&st);

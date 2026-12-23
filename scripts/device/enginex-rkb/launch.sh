@@ -200,7 +200,12 @@ if [ "${DUALBOOT_CRASHCATCH:-1}" != "0" ]; then
         if cp "$CRASH_CAND" "$CHROOT_DIR/usr/lib/crashcatch.so" 2>/dev/null; then
             chmod 755 "$CHROOT_DIR/usr/lib/crashcatch.so"
             CRASH_SO_PRELOAD="/usr/lib/crashcatch.so:"
+            log_line "crashcatch enabled ($CRASH_CAND -> /usr/lib/crashcatch.so)"
+        else
+            log_line "WARN: failed copying crashcatch.so from $CRASH_CAND"
         fi
+    else
+        log_line "WARN: crashcatch.so missing (rebuild with ./install.sh to capture SIGSEGV pc/lr)"
     fi
 fi
 

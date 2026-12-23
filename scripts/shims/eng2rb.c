@@ -147,12 +147,104 @@ static void normalize_slashes_abs(const char *in, char *out, size_t cap)
         if (*s == '\\') *s = '/';
     }
     const char *p = tmp;
-    while (strncmp(p, "../", 3) == 0) p += 3;
+    if (strncasecmp(p, "file://", 7) == 0) p += 7;
+    while (strncmp(p, "../", 3) == 0 || strncmp(p, "./", 2) == 0) {
+        if (p[1] == '.') p += 3;
+        else p += 2;
+    }
     while (*p == '/') p++;
     if (cap == 0) return;
     if (cap == 1) { out[0] = 0; return; }
     out[0] = '/';
     sq_copy_str(out + 1, cap - 1, p);
+}
+
+static uint16_t infer_file_type_from_path(const char *path)
+{
+    const char *dot = strrchr(path, '.');
+    if (!dot) return 0x0001;
+    char ext[16] = {0};
+    for (int i = 0; dot[i] && i < 15; i++) ext[i] = (char)tolower((unsigned char)dot[i]);
+    if (strcmp(ext, ".wav") == 0) return 0x000B;
+    if (strcmp(ext, ".aif") == 0 || strcmp(ext, ".aiff") == 0) return 0x000C;
+    if (strcmp(ext, ".flac") == 0) return 0x0005;
+    if (strcmp(ext, ".m4a") == 0) return 0x0004;
+    return 0x0001; /* MP3 */
+}
+
+static void title_from_path(const char *rel_path, char *out, size_t cap)
+{
+    const char *base = strrchr(rel_path, '/');
+    base = base ? base + 1 : rel_path;
+    sq_copy_str(out, cap, base);
+    char *dot = strrchr(out, '.');
+    if (dot && dot != out) *dot = '\0';
+}
+
+/* Locate Engine DJ m.db (Database2/m.db, legacy 1.x m.db, or case-insensitive variants). */
+static int find_engine_mdb(const char *usb_root, char *out, size_t cap)
+{
+    if (!usb_root || !out || cap < 16) return 0;
+    static const char *const k_cands[] = {
+        "Engine Library/Database2/m.db",
+        "Engine Library/m.db",
+        "engine library/database2/m.db",
+        "engine library/m.db",
+        NULL
+    };
+    for (int i = 0; k_cands[i]; i++) {
+        int n = snprintf(out, cap, "%s/%s", usb_root, k_cands[i]);
+        if (n > 0 && (size_t)n < cap && file_exists(out)) return 1;
+    }
+    /* Case-insensitive directory walk limited to Engine Library / Database2 */
+    DIR *dp = opendir(usb_root);
+    if (!dp) return 0;
+    struct dirent *de;
+    char eng_dir[1024] = {0};
+    while ((de = readdir(dp)) != NULL) {
+        if (strcasecmp(de->d_name, "Engine Library") == 0) {
+            int n = snprintf(eng_dir, sizeof(eng_dir), "%s/%s", usb_root, de->d_name);
+            if (n > 0 && (size_t)n < sizeof(eng_dir) && dir_exists(eng_dir)) break;
+            eng_dir[0] = '\0';
+        }
+    }
+    closedir(dp);
+    if (!eng_dir[0]) return 0;
+
+    dp = opendir(eng_dir);
+    if (!dp) return 0;
+    char db2_dir[1088] = {0};
+    char legacy_mdb[1088] = {0};
+    while ((de = readdir(dp)) != NULL) {
+        if (strcasecmp(de->d_name, "Database2") == 0) {
+            int n = snprintf(db2_dir, sizeof(db2_dir), "%s/%s", eng_dir, de->d_name);
+            if (n <= 0 || (size_t)n >= sizeof(db2_dir) || !dir_exists(db2_dir)) db2_dir[0] = '\0';
+        } else if (strcasecmp(de->d_name, "m.db") == 0) {
+            int n = snprintf(legacy_mdb, sizeof(legacy_mdb), "%s/%s", eng_dir, de->d_name);
+            if (n <= 0 || (size_t)n >= sizeof(legacy_mdb) || !file_exists(legacy_mdb)) legacy_mdb[0] = '\0';
+        }
+    }
+    closedir(dp);
+
+    if (db2_dir[0]) {
+        dp = opendir(db2_dir);
+        if (dp) {
+            while ((de = readdir(dp)) != NULL) {
+                if (strcasecmp(de->d_name, "m.db") == 0) {
+                    int n = snprintf(out, cap, "%s/%s", db2_dir, de->d_name);
+                    closedir(dp);
+                    if (n > 0 && (size_t)n < cap && file_exists(out)) return 1;
+                    return 0;
+                }
+            }
+            closedir(dp);
+        }
+    }
+    if (legacy_mdb[0] && strlen(legacy_mdb) < cap) {
+        sq_copy_str(out, cap, legacy_mdb);
+        return 1;
+    }
+    return 0;
 }
 
 /* ---------------- in-memory library state ---------------- */
@@ -517,11 +609,9 @@ static int mdb_ple_cb(int64_t rowid, const sq_val *vals, int ncols, void *ctx)
     return 0;
 }
 
-static void load_engine_mdb(lib_state *st)
+static void load_engine_mdb(lib_state *st, const char *mdb_path)
 {
-    char mdb_path[1024];
-    snprintf(mdb_path, sizeof(mdb_path), "%s/Engine Library/Database2/m.db", st->usb_root);
-    if (!file_exists(mdb_path)) return;
+    if (!mdb_path || !mdb_path[0] || !file_exists(mdb_path)) return;
     struct stat msb;
     if (stat(mdb_path, &msb) == 0 && S_ISREG(msb.st_mode)) {
         st->has_mdb = 1;
@@ -537,6 +627,7 @@ static void load_engine_mdb(lib_state *st)
     sq_table_info tables[64];
     int nt = sq_load_schema(&db, tables, 64);
     if (nt <= 0) {
+        elog("Engine m.db has no readable schema (%s)", mdb_path);
         sq_close(&db);
         return;
     }
@@ -551,8 +642,8 @@ static void load_engine_mdb(lib_state *st)
     if (st->t_ple)   (void)sq_walk_btree(&db, st->t_ple->rootpage, 0, mdb_ple_cb, st);
 
     sq_close(&db);
-    elog("Engine m.db loaded (read-only): %d total tracks, %d playlists, %d entries",
-         st->ntracks, st->nplaylists, st->npl_ents);
+    elog("Engine m.db loaded (read-only) from %s: %d total tracks, %d playlists, %d entries",
+         mdb_path, st->ntracks, st->nplaylists, st->npl_ents);
 }
 
 /* ---------------- safe recursive audio file scanner ---------------- */
@@ -770,7 +861,7 @@ static void trim_trailing_slash(const char *in, char *out, size_t cap)
     while (rl > 1 && out[rl - 1] == '/') out[--rl] = 0;
 }
 
-static int run_usb_convert(const char *usb_root_in, const char *out_root_in)
+static int run_usb_convert(const char *usb_root_in, const char *out_root_in, int fast_playlists)
 {
     char usb_root[1024], out_root[1024];
     trim_trailing_slash(usb_root_in, usb_root, sizeof(usb_root));
@@ -799,11 +890,11 @@ static int run_usb_convert(const char *usb_root_in, const char *out_root_in)
     char src_pdb_path[1088], src_marker_path[1088], mdb_check_path[1088];
     snprintf(src_pdb_path, sizeof(src_pdb_path), "%s/%s", usb_root, PDB_REL);
     snprintf(src_marker_path, sizeof(src_marker_path), "%s/%s", usb_root, MARKER_REL);
-    snprintf(mdb_check_path, sizeof(mdb_check_path), "%s/Engine Library/Database2/m.db", usb_root);
+    mdb_check_path[0] = '\0';
 
     int has_src_pdb = file_exists(src_pdb_path);
     int has_src_marker = file_exists(src_marker_path);
-    int has_src_mdb = file_exists(mdb_check_path);
+    int has_src_mdb = find_engine_mdb(usb_root, mdb_check_path, sizeof(mdb_check_path));
 
     /* Never overwrite a genuine Rekordbox export.pdb directly on the physical drive! */
     if (!out_mode && has_src_pdb && !has_src_marker) {
@@ -833,9 +924,9 @@ static int run_usb_convert(const char *usb_root_in, const char *out_root_in)
     /* Single-instance lock (non-blocking) */
     int lfd = open(LOCK_PATH, O_CREAT | O_RDWR, 0666);
     if (lfd >= 0 && flock(lfd, LOCK_EX | LOCK_NB) != 0) {
-        elog("another eng2rb instance is running — skipping");
+        elog("another eng2rb instance is running — deferring %s", usb_root);
         close(lfd);
-        return 2;
+        return 3;
     }
 
     lib_state st;
@@ -865,7 +956,7 @@ static int run_usb_convert(const char *usb_root_in, const char *out_root_in)
 
     /* 2. Read Denon Engine m.db strictly READ-ONLY (if present) */
     if (has_src_mdb) {
-        load_engine_mdb(&st);
+        load_engine_mdb(&st, mdb_check_path);
     }
 
     /* 3. Also scan loose un-analyzed audio files anywhere on the drive */
@@ -895,6 +986,7 @@ static int run_usb_convert(const char *usb_root_in, const char *out_root_in)
     load_cache(&st);
 
     int analyzed = 0, skipped = 0, failed = 0;
+    wf_entry stub_wf[1] = {{0, 0, 0}};
     for (int i = 0; i < st.ntracks; i++) {
         if (g_stop) {
             elog("interrupted by signal on %s — aborting cleanly without committing partial DB", usb_root);
@@ -907,6 +999,35 @@ static int run_usb_convert(const char *usb_root_in, const char *out_root_in)
         }
         if (mkdir_p(t->anlz_dir) != 0) {
             failed++;
+            continue;
+        }
+        if (fast_playlists) {
+            audio_info ai;
+            memset(&ai, 0, sizeof(ai));
+            ai.bpm = (t->mdb_bpm >= 40.0 && t->mdb_bpm <= 250.0) ? t->mdb_bpm : 120.0;
+            ai.first_beat_ms = t->has_mdb_beat ? t->mdb_first_beat_ms : 0;
+            ai.duration_ms = t->duration_s ? (t->duration_s * 1000u) : 180000u;
+            ai.sample_rate = t->sample_rate ? t->sample_rate : 44100;
+            ai.bitrate_kbps = t->bitrate ? t->bitrate : 320;
+            ai.file_type = t->file_type ? t->file_type : infer_file_type_from_path(t->rel_path);
+            ai.bit_depth = t->depth ? t->depth : 16;
+            ai.wf = stub_wf;
+            ai.wf_len = 1;
+
+            if (!t->title[0]) title_from_path(t->rel_path, t->title, sizeof(t->title));
+            if (t->duration_s == 0)  t->duration_s = ai.duration_ms / 1000u;
+            if (t->tempo_100 == 0)   t->tempo_100 = (uint32_t)(ai.bpm * 100.0 + 0.5);
+            if (t->sample_rate == 0) t->sample_rate = ai.sample_rate;
+            if (t->bitrate == 0)     t->bitrate = ai.bitrate_kbps;
+            if (t->file_type == 0)   t->file_type = ai.file_type;
+            if (t->depth == 0)       t->depth = ai.bit_depth;
+
+            if (rb_write_anlz_set(t->anlz_dir, t->rel_path, &ai, t->cues, t->ncues) == 0) {
+                t->cached_ok = 1;
+                analyzed++;
+            } else {
+                failed++;
+            }
             continue;
         }
         audio_info ai;
@@ -1288,11 +1409,18 @@ static int run_usb_convert(const char *usb_root_in, const char *out_root_in)
                                  pp, out_npl,
                                  pe, out_npe);
         if (rc == 0) {
-            const char *mtxt = "dualbootdenonengine-eng2rb v2-shadow\n";
+            const char *mtxt = fast_playlists
+                ? "dualbootdenonengine-eng2rb v2-shadow-fast\n"
+                : "dualbootdenonengine-eng2rb v2-shadow\n";
             (void)rb_atomic_write(out_marker_path, (const uint8_t *)mtxt, strlen(mtxt));
-            (void)save_cache(&st);
-            elog("SUCCESS %s -> %s: %u tracks (%d new, %d rb/cached, %d failed), %u playlists%s",
-                 usb_root, out_root, out_nt, analyzed, skipped, failed, out_npl,
+            /* In --fast-playlists mode do NOT persist cache so Phase 2 full waveform
+             * analysis still decodes RGB/3-band waveforms and replaces the stub ANLZ files. */
+            if (!fast_playlists) {
+                (void)save_cache(&st);
+            }
+            elog("SUCCESS %s -> %s%s: %u tracks (%d new, %d rb/cached, %d failed), %u playlists, %u entries%s",
+                 usb_root, out_root, fast_playlists ? " [FAST-PLAYLISTS]" : "",
+                 out_nt, analyzed, skipped, failed, out_npl, out_npe,
                  (st.has_rb_pdb && st.has_mdb) ? " [MERGED RB+Engine]" : "");
         }
     } else {
@@ -1311,7 +1439,7 @@ int main(int argc, char **argv)
     if (argc < 2) {
         fprintf(stderr,
                 "usage:\n"
-                "  eng2rb <usb_mount_root> [--out-root <shadow_dir>] [--quiet]\n"
+                "  eng2rb <usb_mount_root> [--out-root <shadow_dir>] [--fast-playlists] [--quiet]\n"
                 "  eng2rb --analyze-file <audio> --out-dir <dir> [--rb-path </path>] [--bpm N] [--json]\n"
                 "  eng2rb --verify <export.pdb>\n"
                 "  eng2rb --dump-anlz <ANLZ0000.DAT|.EXT|.2EX>\n");
@@ -1319,8 +1447,10 @@ int main(int argc, char **argv)
     }
     const char *out_root = NULL;
     const char *usb_root = NULL;
+    int fast_playlists = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--quiet") == 0) g_quiet = 1;
+        else if (strcmp(argv[i], "--fast-playlists") == 0) fast_playlists = 1;
         else if (strcmp(argv[i], "--out-root") == 0 && i + 1 < argc) out_root = argv[++i];
         else if (argv[i][0] != '-' && !usb_root) usb_root = argv[i];
     }
@@ -1339,5 +1469,5 @@ int main(int argc, char **argv)
     }
     signal(SIGTERM, eng_on_signal);
     signal(SIGINT,  eng_on_signal);
-    return run_usb_convert(usb_root, out_root);
+    return run_usb_convert(usb_root, out_root, fast_playlists);
 }

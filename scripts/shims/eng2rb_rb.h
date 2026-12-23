@@ -621,9 +621,10 @@ static void pdb_finalize_page(uint8_t *pg, uint32_t nrows, const uint16_t *row_o
     uint32_t groups = (nrows + 15) / 16;
     uint32_t row_area = groups * 36;
     uint16_t free_sz = (uint16_t)((PDB_PAGE_SIZE - 0x28) - row_area - heap_used);
-    pg[0x18] = (uint8_t)(nrows & 0xFF);
-    pg[0x19] = (uint8_t)((nrows >> 8) & 0x1F);
-    pg[0x1A] = 0;
+    uint32_t packed_rows = (nrows & 0x1FFFu) | ((nrows & 0x7FFu) << 13);
+    pg[0x18] = (uint8_t)(packed_rows & 0xFFu);
+    pg[0x19] = (uint8_t)((packed_rows >> 8) & 0xFFu);
+    pg[0x1A] = (uint8_t)((packed_rows >> 16) & 0xFFu);
     rb_w16le(pg + 0x1C, free_sz);
     rb_w16le(pg + 0x1E, heap_used);
     rb_w16le(pg + 0x20, (uint16_t)nrows);

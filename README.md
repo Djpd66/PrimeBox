@@ -287,12 +287,13 @@ If an audio track is currently open on the drive, `eng2rb` defers the `rbp` moun
 
 ## On-screen HUD buttons (XDJ-RX3 & XDJ-XZ)
 
-Both **XDJ-RX3 (`1280×800`)** and **XDJ-XZ (`800×480`)** render a compact translucent pill bar (`scripts/shims/dualboot_hud.h`, injected into DirectFB `fbdev_rotate_primary` and hit-tested in `fbshim-tsc.c`):
+Both **XDJ-RX3 (`1280×800`)** and **XDJ-XZ (`800×480`)** render a compact, well-spaced translucent pill bar centered at the top edge (`scripts/shims/dualboot_hud.h`, injected inline into DirectFB `fbdev_rotate_primary` and hit-tested in `fbshim-tsc.c`):
 
-- **`USB1` / `SD1` / `USB2` / `SD2`** (removable media): **2-tap safe eject** (first tap arms amber `EJ?` for 4 s; second tap requests safe unmount via `/tmp/dualboot_eject_req`; tapping outside cancels).
-- **`INT` (padlock icon)**: Engine Prime 4 internal SATA drive — **double-locked** against accidental unmount (refused in both `fbshim-tsc.c` and `usb-watch.sh`, flashes amber `LOCK`).
-- **`+` (collapsible section drawer)**: opens a compact second row for XDJ-RX3/XZ sections without a dedicated Prime 4 hardware key — **`SRC`** (`k_source`), **`INFO`** (`k_info`), **`TAG`** (`k_taglist`), **`LNK`** (`k_link`), **`RB`** (`k_rekordbox`), and **`MIC`** (`k_mic`) — sent via `/tmp/dualboot_hud_cmd` → `knobshim2.c`. Tapping outside or picking a section closes the drawer.
-- **`SET` (gear icon)**: opens Pioneer's native **UTILITY / Settings** menu via `/tmp/dualboot_menu_req` → `knobshim2.c` (`k_menu` long-press) on **both XDJ-RX3 and XDJ-XZ**.
+- **Always-visible top bar**: only **`+`** (expandable drawer toggle) and **`SET`** (gear icon — opens Pioneer's native **UTILITY / Settings** menu via `/tmp/dualboot_menu_req` → `knobshim2.c`).
+- **`+` (expanded drawer — Row 2)**: XDJ-RX3/XZ sections without a dedicated Prime 4 hardware key — **`SRC`** (`k_source`), **`INFO`** (`k_info`), **`TAG`** (`k_taglist`), **`LNK`** (`k_link`), **`RB`** (`k_rekordbox`), and **`MIC`** (`k_mic`) — sent via `/tmp/dualboot_hud_cmd` → `knobshim2.c`. Tapping outside or picking a section closes the drawer.
+- **`+` (expanded drawer — Row 3, when media is mounted)**:
+  - **`USB1` / `SD1` / `USB2` / `SD2`** (removable media): **2-tap safe eject** (first tap arms amber `EJ?` for 4 s; second tap requests safe unmount via `/tmp/dualboot_eject_req`; tapping outside cancels).
+  - **`INT` (padlock icon)**: Engine Prime 4 internal SATA drive — **double-locked** against accidental unmount (refused in both `fbshim-tsc.c` and `usb-watch.sh`, flashes amber `LOCK`).
 - Configure in `/data/enginex/rkb/profile`: `DUALBOOT_HUD=1` (`0` to hide) and `DUALBOOT_HUD_POS=top-center` (`top-center`, `top-right`, `top-left`, or `bottom-right`).
 
 ---
