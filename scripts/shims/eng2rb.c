@@ -48,8 +48,8 @@
 
 #define MAX_TRACKS      8192
 #define MAX_NAMED       4096
-#define MAX_PLAYLISTS   512
-#define MAX_PL_ENTRIES  32768
+#define MAX_PLAYLISTS   2048
+#define MAX_PL_ENTRIES  65536
 #define MAX_CUES        32
 #define MAX_SCAN_DEPTH  8
 #define MIN_FREE_BYTES  (32ULL * 1024ULL * 1024ULL)
@@ -139,6 +139,34 @@ static void sanitize_tsv(char *s)
     }
 }
 
+static int hex_val(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void url_decode_inplace(char *s)
+{
+    char *r = s, *w = s;
+    while (*r) {
+        if (r[0] == '%' && r[1] && r[2]) {
+            int hi = hex_val(r[1]), lo = hex_val(r[2]);
+            if (hi >= 0 && lo >= 0) {
+                char ch = (char)((hi << 4) | lo);
+                if (ch != '\0') {
+                    *w++ = ch;
+                    r += 3;
+                    continue;
+                }
+            }
+        }
+        *w++ = *r++;
+    }
+    *w = '\0';
+}
+
 static void normalize_slashes_abs(const char *in, char *out, size_t cap)
 {
     char tmp[384];
@@ -155,8 +183,37 @@ static void normalize_slashes_abs(const char *in, char *out, size_t cap)
     while (*p == '/') p++;
     if (cap == 0) return;
     if (cap == 1) { out[0] = 0; return; }
-    out[0] = '/';
-    sq_copy_str(out + 1, cap - 1, p);
+    /* Collapse interior ./ and ../ segments cleanly */
+    char clean[384];
+    sq_copy_str(clean, sizeof(clean), p);
+    char *parts[48];
+    int nparts = 0;
+    char *tok = clean;
+    while (*tok) {
+        while (*tok == '/') tok++;
+        if (!*tok) break;
+        char *end = strchr(tok, '/');
+        if (end) *end = '\0';
+        if (strcmp(tok, ".") == 0) {
+            /* skip */
+        } else if (strcmp(tok, "..") == 0) {
+            if (nparts > 0) nparts--;
+        } else if (nparts < 48) {
+            parts[nparts++] = tok;
+        }
+        if (!end) break;
+        tok = end + 1;
+    }
+    size_t pos = 0;
+    out[pos++] = '/';
+    for (int i = 0; i < nparts && pos + 1 < cap; i++) {
+        if (i > 0 && pos + 1 < cap) out[pos++] = '/';
+        size_t len = strlen(parts[i]);
+        if (len >= cap - pos) len = cap - pos - 1;
+        memcpy(out + pos, parts[i], len);
+        pos += len;
+    }
+    out[pos] = '\0';
 }
 
 static uint16_t infer_file_type_from_path(const char *path)
@@ -251,6 +308,8 @@ static int find_engine_mdb(const char *usb_root, char *out, size_t cap)
 
 typedef struct {
     int64_t mdb_track_id;
+    int64_t mdb_origin_id;
+    char mdb_origin_uuid[40];
     uint32_t orig_rb_id;
     char rel_path[384]; /* relative to USB root, starting with '/' */
     char abs_path[1024];
@@ -297,6 +356,7 @@ typedef struct {
     int64_t pl_mdb_id;
     int64_t tr_mdb_id;
     int64_t next_mdb_id;
+    char db_uuid[40];
 } lib_pl_ent;
 
 typedef struct {
@@ -329,6 +389,18 @@ typedef struct {
     const sq_table_info *t_perf;
     const sq_table_info *t_pl;
     const sq_table_info *t_ple;
+    /* Cached column indices & diagnostics for fast m.db parsing */
+    int tc_id, tc_path, tc_title, tc_artist, tc_album, tc_genre, tc_key;
+    int tc_bpm, tc_len, tc_yr, tc_br, tc_sr;
+    int tc_ouuid, tc_oid;
+    int pc_id, pc_qc, pc_lp, pc_bd;
+    int plc_id, plc_title, plc_parent, plc_next, plc_pers;
+    int pec_id, pec_lid, pec_tid, pec_next, pec_uuid;
+    int mdb_tr_seen, mdb_tr_nonaudio, mdb_tr_missing, mdb_tr_matched;
+    int mdb_pl_seen, mdb_pl_unpers, mdb_pl_capped;
+    int mdb_pe_seen, mdb_pe_capped;
+    char mdb_sample_miss[2][160];
+    int mdb_sample_miss_n;
     /* Named deduplicated tables */
     pdb_named_rec *genres;  int ngenres;
     pdb_named_rec *artists; int nartists;
@@ -375,6 +447,22 @@ static int find_track_by_mdb_id(const lib_state *st, int64_t id)
         if (st->tracks[i].from_mdb && st->tracks[i].mdb_track_id == id) return i;
     }
     return -1;
+}
+
+static int find_track_for_ple(const lib_state *st, const lib_pl_ent *pe)
+{
+    if (!pe) return -1;
+    if (pe->db_uuid[0]) {
+        for (int i = 0; i < st->ntracks; i++) {
+            const lib_track *t = &st->tracks[i];
+            if (t->from_mdb && t->mdb_origin_id == pe->tr_mdb_id &&
+                t->mdb_origin_uuid[0] &&
+                strcasecmp(t->mdb_origin_uuid, pe->db_uuid) == 0) {
+                return i;
+            }
+        }
+    }
+    return find_track_by_mdb_id(st, pe->tr_mdb_id);
 }
 
 static int find_track_by_orig_rb_id(const lib_state *st, uint32_t rid)
@@ -466,34 +554,50 @@ static void load_rb_pdb(lib_state *st, const char *pdb_path)
 static int mdb_track_cb(int64_t rowid, const sq_val *vals, int ncols, void *ctx)
 {
     lib_state *st = (lib_state *)ctx;
-    const sq_table_info *ti = st->t_track;
-    if (!ti || st->ntracks >= MAX_TRACKS) return 0;
+    if (!st->t_track || st->ntracks >= MAX_TRACKS) return 0;
+    st->mdb_tr_seen++;
 
-    int c_id = sq_find_col(ti, "id");
-    int c_path = sq_find_col(ti, "path");
-    int c_title = sq_find_col(ti, "title");
-    int c_artist = sq_find_col(ti, "artist");
-    int c_album = sq_find_col(ti, "album");
-    int c_genre = sq_find_col(ti, "genre");
-    int c_key = sq_find_col(ti, "key");
-    int c_bpm = sq_find_col(ti, "bpmAnalyzed");
-    if (c_bpm < 0) c_bpm = sq_find_col(ti, "bpm");
-    int c_len = sq_find_col(ti, "length");
-    int c_yr = sq_find_col(ti, "year");
-    int c_br = sq_find_col(ti, "bitrate");
-    int c_sr = sq_find_col(ti, "sampleRate");
+    int c_id = st->tc_id, c_path = st->tc_path;
+    int c_title = st->tc_title, c_artist = st->tc_artist;
+    int c_album = st->tc_album, c_genre = st->tc_genre;
+    int c_key = st->tc_key, c_bpm = st->tc_bpm;
+    int c_len = st->tc_len, c_yr = st->tc_yr;
+    int c_br = st->tc_br, c_sr = st->tc_sr;
 
-    if (c_path < 0 || c_path >= ncols) return 0;
+    if (c_path < 0 || c_path >= ncols) {
+        st->mdb_tr_nonaudio++;
+        return 0;
+    }
     char raw_path[384], rel[384];
     sq_copy_text(&vals[c_path], raw_path, sizeof(raw_path));
-    if (!raw_path[0] || !is_audio_ext(raw_path)) return 0;
+    if (!raw_path[0] || !is_audio_ext(raw_path)) {
+        st->mdb_tr_nonaudio++;
+        return 0;
+    }
     normalize_slashes_abs(raw_path, rel, sizeof(rel));
-
     int idx = add_track_rel(st, rel, 0);
-    if (idx < 0) return 0;
+    if (idx < 0 && strchr(raw_path, '%') != NULL) {
+        char dec_path[384];
+        sq_copy_str(dec_path, sizeof(dec_path), raw_path);
+        url_decode_inplace(dec_path);
+        normalize_slashes_abs(dec_path, rel, sizeof(rel));
+        idx = add_track_rel(st, rel, 0);
+    }
+    if (idx < 0) {
+        st->mdb_tr_missing++;
+        if (st->mdb_sample_miss_n < 2) {
+            sq_copy_str(st->mdb_sample_miss[st->mdb_sample_miss_n++], 160, raw_path);
+        }
+        return 0;
+    }
+    st->mdb_tr_matched++;
     lib_track *t = &st->tracks[idx];
     t->from_mdb = 1;
     t->mdb_track_id = (c_id >= 0 && c_id < ncols && vals[c_id].type == SQ_INT) ? sq_as_int(&vals[c_id]) : rowid;
+    if (st->tc_oid >= 0 && st->tc_oid < ncols && vals[st->tc_oid].type == SQ_INT)
+        t->mdb_origin_id = sq_as_int(&vals[st->tc_oid]);
+    if (st->tc_ouuid >= 0 && st->tc_ouuid < ncols && vals[st->tc_ouuid].type == SQ_TEXT)
+        sq_copy_text(&vals[st->tc_ouuid], t->mdb_origin_uuid, sizeof(t->mdb_origin_uuid));
     /* Preserve genuine Rekordbox metadata when already present; fill gaps from Engine m.db */
     if (!t->title[0] && c_title >= 0 && c_title < ncols)     sq_copy_text(&vals[c_title], t->title, sizeof(t->title));
     if (!t->artist[0] && c_artist >= 0 && c_artist < ncols)  sq_copy_text(&vals[c_artist], t->artist, sizeof(t->artist));
@@ -531,19 +635,17 @@ static int mdb_track_cb(int64_t rowid, const sq_val *vals, int ncols, void *ctx)
 static int mdb_perf_cb(int64_t rowid, const sq_val *vals, int ncols, void *ctx)
 {
     lib_state *st = (lib_state *)ctx;
-    const sq_table_info *ti = st->t_perf;
-    if (!ti) return 0;
-    int c_id = sq_find_col(ti, "trackId");
-    if (c_id < 0) c_id = sq_find_col(ti, "id");
+    if (!st->t_perf) return 0;
+    int c_id = st->pc_id;
     int64_t tid = (c_id >= 0 && c_id < ncols && vals[c_id].type == SQ_INT) ? sq_as_int(&vals[c_id]) : rowid;
     int idx = find_track_by_mdb_id(st, tid);
     if (idx < 0) return 0;
     lib_track *t = &st->tracks[idx];
     uint32_t sr = t->sample_rate ? t->sample_rate : 44100;
 
-    int c_qc = sq_find_col(ti, "quickCues");
-    int c_lp = sq_find_col(ti, "loops");
-    int c_bd = sq_find_col(ti, "beatData");
+    int c_qc = st->pc_qc;
+    int c_lp = st->pc_lp;
+    int c_bd = st->pc_bd;
 
     if (c_qc >= 0 && c_qc < ncols && vals[c_qc].type == SQ_BLOB) {
         t->ncues = eng_parse_quick_cues(vals[c_qc].ptr, vals[c_qc].len, sr,
@@ -568,15 +670,17 @@ static int mdb_perf_cb(int64_t rowid, const sq_val *vals, int ncols, void *ctx)
 static int mdb_pl_cb(int64_t rowid, const sq_val *vals, int ncols, void *ctx)
 {
     lib_state *st = (lib_state *)ctx;
-    const sq_table_info *ti = st->t_pl;
-    if (!ti || st->nplaylists >= MAX_PLAYLISTS) return 0;
-    int c_id = sq_find_col(ti, "id");
-    int c_title = sq_find_col(ti, "title");
-    int c_parent = sq_find_col(ti, "parentListId");
-    int c_next = sq_find_col(ti, "nextListId");
-    int c_pers = sq_find_col(ti, "isPersisted");
+    if (!st->t_pl) return 0;
+    st->mdb_pl_seen++;
+    if (st->nplaylists >= MAX_PLAYLISTS) {
+        st->mdb_pl_capped++;
+        return 0;
+    }
+    int c_id = st->plc_id, c_title = st->plc_title;
+    int c_parent = st->plc_parent, c_next = st->plc_next, c_pers = st->plc_pers;
     if (c_title < 0 || c_title >= ncols) return 0;
     if (c_pers >= 0 && c_pers < ncols && vals[c_pers].type == SQ_INT && sq_as_int(&vals[c_pers]) == 0) {
+        st->mdb_pl_unpers++;
         return 0;
     }
     lib_playlist *pl = &st->playlists[st->nplaylists++];
@@ -593,12 +697,13 @@ static int mdb_pl_cb(int64_t rowid, const sq_val *vals, int ncols, void *ctx)
 static int mdb_ple_cb(int64_t rowid, const sq_val *vals, int ncols, void *ctx)
 {
     lib_state *st = (lib_state *)ctx;
-    const sq_table_info *ti = st->t_ple;
-    if (!ti || st->npl_ents >= MAX_PL_ENTRIES) return 0;
-    int c_id = sq_find_col(ti, "id");
-    int c_lid = sq_find_col(ti, "listId");
-    int c_tid = sq_find_col(ti, "trackId");
-    int c_next = sq_find_col(ti, "nextEntityId");
+    if (!st->t_ple) return 0;
+    st->mdb_pe_seen++;
+    if (st->npl_ents >= MAX_PL_ENTRIES) {
+        st->mdb_pe_capped++;
+        return 0;
+    }
+    int c_id = st->pec_id, c_lid = st->pec_lid, c_tid = st->pec_tid, c_next = st->pec_next;
     if (c_lid < 0 || c_tid < 0 || c_lid >= ncols || c_tid >= ncols) return 0;
     lib_pl_ent *pe = &st->pl_ents[st->npl_ents++];
     memset(pe, 0, sizeof(*pe));
@@ -606,6 +711,8 @@ static int mdb_ple_cb(int64_t rowid, const sq_val *vals, int ncols, void *ctx)
     pe->pl_mdb_id = sq_as_int(&vals[c_lid]);
     pe->tr_mdb_id = sq_as_int(&vals[c_tid]);
     pe->next_mdb_id = (c_next >= 0 && c_next < ncols) ? sq_as_int(&vals[c_next]) : 0;
+    if (st->pec_uuid >= 0 && st->pec_uuid < ncols && vals[st->pec_uuid].type == SQ_TEXT)
+        sq_copy_text(&vals[st->pec_uuid], pe->db_uuid, sizeof(pe->db_uuid));
     return 0;
 }
 
@@ -624,10 +731,15 @@ static void load_engine_mdb(lib_state *st, const char *mdb_path)
         elog("cannot read Engine m.db (%s) — continuing with file scan", mdb_path);
         return;
     }
-    sq_table_info tables[64];
+    sq_table_info *tables = (sq_table_info *)calloc(64, sizeof(sq_table_info));
+    if (!tables) {
+        sq_close(&db);
+        return;
+    }
     int nt = sq_load_schema(&db, tables, 64);
     if (nt <= 0) {
         elog("Engine m.db has no readable schema (%s)", mdb_path);
+        free(tables);
         sq_close(&db);
         return;
     }
@@ -636,14 +748,63 @@ static void load_engine_mdb(lib_state *st, const char *mdb_path)
     st->t_pl    = sq_find_table(tables, nt, "Playlist");
     st->t_ple   = sq_find_table(tables, nt, "PlaylistEntity");
 
-    if (st->t_track) (void)sq_walk_btree(&db, st->t_track->rootpage, 0, mdb_track_cb, st);
-    if (st->t_perf)  (void)sq_walk_btree(&db, st->t_perf->rootpage, 0, mdb_perf_cb, st);
-    if (st->t_pl)    (void)sq_walk_btree(&db, st->t_pl->rootpage, 0, mdb_pl_cb, st);
-    if (st->t_ple)   (void)sq_walk_btree(&db, st->t_ple->rootpage, 0, mdb_ple_cb, st);
+    if (st->t_track) {
+        st->tc_id     = sq_find_col(st->t_track, "id");
+        st->tc_path   = sq_find_col(st->t_track, "path");
+        st->tc_title  = sq_find_col(st->t_track, "title");
+        st->tc_artist = sq_find_col(st->t_track, "artist");
+        st->tc_album  = sq_find_col(st->t_track, "album");
+        st->tc_genre  = sq_find_col(st->t_track, "genre");
+        st->tc_key    = sq_find_col(st->t_track, "key");
+        st->tc_bpm    = sq_find_col(st->t_track, "bpmAnalyzed");
+        if (st->tc_bpm < 0) st->tc_bpm = sq_find_col(st->t_track, "bpm");
+        st->tc_len    = sq_find_col(st->t_track, "length");
+        st->tc_yr     = sq_find_col(st->t_track, "year");
+        st->tc_br     = sq_find_col(st->t_track, "bitrate");
+        st->tc_sr     = sq_find_col(st->t_track, "sampleRate");
+        st->tc_ouuid  = sq_find_col(st->t_track, "originDatabaseUuid");
+        st->tc_oid    = sq_find_col(st->t_track, "originTrackId");
+        (void)sq_walk_btree(&db, st->t_track->rootpage, 0, mdb_track_cb, st);
+    }
+    if (st->t_perf) {
+        st->pc_id = sq_find_col(st->t_perf, "trackId");
+        if (st->pc_id < 0) st->pc_id = sq_find_col(st->t_perf, "id");
+        st->pc_qc = sq_find_col(st->t_perf, "quickCues");
+        st->pc_lp = sq_find_col(st->t_perf, "loops");
+        st->pc_bd = sq_find_col(st->t_perf, "beatData");
+        (void)sq_walk_btree(&db, st->t_perf->rootpage, 0, mdb_perf_cb, st);
+    }
+    if (st->t_pl) {
+        st->plc_id     = sq_find_col(st->t_pl, "id");
+        st->plc_title  = sq_find_col(st->t_pl, "title");
+        st->plc_parent = sq_find_col(st->t_pl, "parentListId");
+        st->plc_next   = sq_find_col(st->t_pl, "nextListId");
+        st->plc_pers   = sq_find_col(st->t_pl, "isPersisted");
+        (void)sq_walk_btree(&db, st->t_pl->rootpage, 0, mdb_pl_cb, st);
+    }
+    if (st->t_ple) {
+        st->pec_id   = sq_find_col(st->t_ple, "id");
+        st->pec_lid  = sq_find_col(st->t_ple, "listId");
+        st->pec_tid  = sq_find_col(st->t_ple, "trackId");
+        st->pec_next = sq_find_col(st->t_ple, "nextEntityId");
+        st->pec_uuid = sq_find_col(st->t_ple, "databaseUuid");
+        (void)sq_walk_btree(&db, st->t_ple->rootpage, 0, mdb_ple_cb, st);
+    }
 
+    elog("Engine m.db cols: Track(n=%d id=%d path=%d title=%d) Playlist(n=%d id=%d title=%d parent=%d pers=%d) Ent(n=%d lid=%d tid=%d next=%d)",
+         st->t_track ? st->t_track->ncols : -1, st->tc_id, st->tc_path, st->tc_title,
+         st->t_pl ? st->t_pl->ncols : -1, st->plc_id, st->plc_title, st->plc_parent, st->plc_pers,
+         st->t_ple ? st->t_ple->ncols : -1, st->pec_lid, st->pec_tid, st->pec_next);
+    elog("Engine m.db loaded (read-only) from %s: tracks=%d/%d (nonaudio=%d missing=%d) playlists=%d/%d (unpers=%d cap=%d) entries=%d/%d (cap=%d)",
+         mdb_path, st->mdb_tr_matched, st->mdb_tr_seen, st->mdb_tr_nonaudio, st->mdb_tr_missing,
+         st->nplaylists, st->mdb_pl_seen, st->mdb_pl_unpers, st->mdb_pl_capped,
+         st->npl_ents, st->mdb_pe_seen, st->mdb_pe_capped);
+    for (int s = 0; s < st->mdb_sample_miss_n; s++) {
+        elog("Engine m.db sample missing track path[%d]: %s", s, st->mdb_sample_miss[s]);
+    }
+    st->t_track = NULL; st->t_perf = NULL; st->t_pl = NULL; st->t_ple = NULL;
+    free(tables);
     sq_close(&db);
-    elog("Engine m.db loaded (read-only) from %s: %d total tracks, %d playlists, %d entries",
-         mdb_path, st->ntracks, st->nplaylists, st->npl_ents);
 }
 
 /* ---------------- safe recursive audio file scanner ---------------- */
@@ -1203,175 +1364,235 @@ static int run_usb_convert(const char *usb_root_in, const char *out_root_in, int
     if (st.nplaylists > 0) {
         uint8_t *pl_has_child = (uint8_t *)calloc((size_t)(st.nplaylists + 1), 1);
         uint8_t *pl_has_tracks = (uint8_t *)calloc((size_t)(st.nplaylists + 1), 1);
+        uint8_t *pl_keep = (uint8_t *)calloc((size_t)(st.nplaylists + 1), 1);
         uint8_t *pl_vis = (uint8_t *)calloc((size_t)(st.nplaylists + 1), 1);
         uint8_t *ent_vis = (uint8_t *)calloc((size_t)(st.npl_ents + 1), 1);
+        int *target_idx = (int *)malloc((size_t)(st.nplaylists + 1) * sizeof(int));
+        int *sibs = (int *)malloc((size_t)(st.nplaylists + 1) * sizeof(int));
+        uint32_t eng_pl_emitted = 0, eng_pe_emitted = 0, eng_pe_matched_raw = 0;
 
-        for (int i = 0; i < st.nplaylists; i++) st.playlists[i].rb_id = next_pl_id++;
-        for (int i = 0; i < st.nplaylists; i++) {
-            int64_t pm = st.playlists[i].parent_mdb_id;
-            if (pm > 0 && pm != st.playlists[i].mdb_id) {
-                for (int j = 0; j < st.nplaylists; j++) {
-                    if (st.playlists[j].mdb_id == pm) { pl_has_child[j] = 1; break; }
-                }
-            }
-        }
-        for (int j = 0; j < st.npl_ents; j++) {
-            int tidx = find_track_by_mdb_id(&st, st.pl_ents[j].tr_mdb_id);
-            if (tidx < 0 || !track_rb_id[tidx]) continue;
+        if (pl_has_child && pl_has_tracks && pl_keep && pl_vis && ent_vis && target_idx && sibs) {
+            for (int i = 0; i < st.nplaylists; i++) st.playlists[i].rb_id = next_pl_id++;
             for (int i = 0; i < st.nplaylists; i++) {
-                if (st.playlists[i].mdb_id == st.pl_ents[j].pl_mdb_id) {
-                    pl_has_tracks[i] = 1;
-                    break;
+                int64_t pm = st.playlists[i].parent_mdb_id;
+                if (pm > 0 && pm != st.playlists[i].mdb_id) {
+                    for (int j = 0; j < st.nplaylists; j++) {
+                        if (st.playlists[j].mdb_id == pm) { pl_has_child[j] = 1; break; }
+                    }
                 }
             }
-        }
-
-        for (int i = 0; i < st.nplaylists; i++) {
-            int64_t parent_m = st.playlists[i].parent_mdb_id;
-            uint32_t parent_rb = eng_root_id;
-            if (parent_m > 0 && parent_m != st.playlists[i].mdb_id) {
-                for (int j = 0; j < st.nplaylists; j++) {
-                    if (st.playlists[j].mdb_id == parent_m) {
-                        parent_rb = st.playlists[j].rb_id;
+            for (int j = 0; j < st.npl_ents; j++) {
+                int tidx = find_track_for_ple(&st, &st.pl_ents[j]);
+                if (tidx < 0 || !track_rb_id[tidx]) continue;
+                eng_pe_matched_raw++;
+                for (int i = 0; i < st.nplaylists; i++) {
+                    if (st.playlists[i].mdb_id == st.pl_ents[j].pl_mdb_id) {
+                        pl_has_tracks[i] = 1;
+                        pl_keep[i] = 1;
                         break;
                     }
                 }
             }
-            int target_idx[MAX_PLAYLISTS], ntgt = 0;
-            int sibs[MAX_PLAYLISTS], nsibs = 0;
-            for (int j = 0; j < st.nplaylists; j++) {
-                if (pl_vis[j]) continue;
-                uint32_t pj_rb = eng_root_id;
-                if (st.playlists[j].parent_mdb_id > 0 && st.playlists[j].parent_mdb_id != st.playlists[j].mdb_id) {
-                    for (int k = 0; k < st.nplaylists; k++) {
-                        if (st.playlists[k].mdb_id == st.playlists[j].parent_mdb_id) {
-                            pj_rb = st.playlists[k].rb_id;
+            /* Propagate keep flag up parent folders so non-empty child playlists remain visible */
+            for (int pass = 0; pass < 16; pass++) {
+                int changed = 0;
+                for (int i = 0; i < st.nplaylists; i++) {
+                    if (!pl_keep[i]) continue;
+                    int64_t pm = st.playlists[i].parent_mdb_id;
+                    if (pm > 0 && pm != st.playlists[i].mdb_id) {
+                        for (int j = 0; j < st.nplaylists; j++) {
+                            if (st.playlists[j].mdb_id == pm && !pl_keep[j]) {
+                                pl_keep[j] = 1;
+                                changed = 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!changed) break;
+            }
+            /* Recompute has_child strictly among kept playlists */
+            memset(pl_has_child, 0, (size_t)(st.nplaylists + 1));
+            for (int i = 0; i < st.nplaylists; i++) {
+                if (!pl_keep[i]) continue;
+                int64_t pm = st.playlists[i].parent_mdb_id;
+                if (pm > 0 && pm != st.playlists[i].mdb_id) {
+                    for (int j = 0; j < st.nplaylists; j++) {
+                        if (st.playlists[j].mdb_id == pm && pl_keep[j]) {
+                            pl_has_child[j] = 1;
                             break;
                         }
                     }
                 }
-                if (pj_rb == parent_rb) sibs[nsibs++] = j;
             }
-            if (nsibs == 0) continue;
 
-            for (int s = 0; s < nsibs; s++) {
-                int is_tail = 0;
-                for (int t = 0; t < nsibs; t++) {
-                    if (st.playlists[sibs[t]].next_mdb_id == st.playlists[sibs[s]].mdb_id) {
-                        is_tail = 1;
-                        break;
+            if (eng_pe_matched_raw == 0 && st.npl_ents > 0) {
+                elog("Engine m.db WARNING: 0/%d PlaylistEntity rows matched loaded tracks (sample tr_id=%lld pl_id=%lld uuid=%s; first loaded tr_id=%lld oid=%lld ouuid=%s pl_id=%lld)",
+                     st.npl_ents,
+                     (long long)st.pl_ents[0].tr_mdb_id, (long long)st.pl_ents[0].pl_mdb_id,
+                     st.pl_ents[0].db_uuid[0] ? st.pl_ents[0].db_uuid : "-",
+                     (st.ntracks > 0 ? (long long)st.tracks[0].mdb_track_id : -1LL),
+                     (st.ntracks > 0 ? (long long)st.tracks[0].mdb_origin_id : -1LL),
+                     (st.ntracks > 0 && st.tracks[0].mdb_origin_uuid[0] ? st.tracks[0].mdb_origin_uuid : "-"),
+                     (st.nplaylists > 0 ? (long long)st.playlists[0].mdb_id : -1LL));
+            }
+
+            for (int i = 0; i < st.nplaylists; i++) {
+                if (pl_vis[i] || !pl_keep[i]) continue;
+                int64_t parent_m = st.playlists[i].parent_mdb_id;
+                uint32_t parent_rb = eng_root_id;
+                if (parent_m > 0 && parent_m != st.playlists[i].mdb_id) {
+                    for (int j = 0; j < st.nplaylists; j++) {
+                        if (st.playlists[j].mdb_id == parent_m && pl_keep[j]) {
+                            parent_rb = st.playlists[j].rb_id;
+                            break;
+                        }
                     }
                 }
-                if (!is_tail) {
-                    int cur = sibs[s];
-                    while (cur >= 0 && !pl_vis[cur] && ntgt < MAX_PLAYLISTS) {
-                        pl_vis[cur] = 1;
-                        target_idx[ntgt++] = cur;
-                        int64_t nxt = st.playlists[cur].next_mdb_id;
-                        int next_idx = -1;
-                        if (nxt > 0) {
-                            for (int t = 0; t < nsibs; t++) {
-                                if (st.playlists[sibs[t]].mdb_id == nxt && !pl_vis[sibs[t]]) {
-                                    next_idx = sibs[t];
-                                    break;
-                                }
+                int ntgt = 0, nsibs = 0;
+                for (int j = 0; j < st.nplaylists; j++) {
+                    if (pl_vis[j] || !pl_keep[j]) continue;
+                    uint32_t pj_rb = eng_root_id;
+                    if (st.playlists[j].parent_mdb_id > 0 && st.playlists[j].parent_mdb_id != st.playlists[j].mdb_id) {
+                        for (int k = 0; k < st.nplaylists; k++) {
+                            if (st.playlists[k].mdb_id == st.playlists[j].parent_mdb_id && pl_keep[k]) {
+                                pj_rb = st.playlists[k].rb_id;
+                                break;
                             }
                         }
-                        cur = next_idx;
                     }
+                    if (pj_rb == parent_rb) sibs[nsibs++] = j;
                 }
-            }
-            for (int s = 0; s < nsibs; s++) {
-                if (!pl_vis[sibs[s]] && ntgt < MAX_PLAYLISTS) {
-                    pl_vis[sibs[s]] = 1;
-                    target_idx[ntgt++] = sibs[s];
-                }
-            }
+                if (nsibs == 0) continue;
 
-            uint32_t sort_idx = 1;
-            for (int o = 0; o < ntgt; o++) {
-                int idx_p = target_idx[o];
-                lib_playlist *pl = &st.playlists[idx_p];
-                int is_fld = pl_has_child[idx_p] ? 1 : 0;
-
-                pp[out_npl].id = pl->rb_id;
-                pp[out_npl].parent_id = parent_rb;
-                pp[out_npl].sort_order = sort_idx++;
-                pp[out_npl].is_folder = is_fld;
-                sq_copy_str(pp[out_npl].name, sizeof(pp[out_npl].name), pl->name);
-                out_npl++;
-
-                if (!pl_has_tracks[idx_p]) continue;
-
-                uint32_t entry_pl_id = pl->rb_id;
-                if (is_fld) {
-                    entry_pl_id = next_pl_id++;
-                    pp[out_npl].id = entry_pl_id;
-                    pp[out_npl].parent_id = pl->rb_id;
-                    pp[out_npl].sort_order = 1;
-                    pp[out_npl].is_folder = 0;
-                    sq_copy_str(pp[out_npl].name, sizeof(pp[out_npl].name), pl->name);
-                    out_npl++;
-                }
-
-                int *ents = (int *)malloc((size_t)(st.npl_ents + 1) * sizeof(int));
-                int nents = 0;
-                if (ents) {
-                    for (int j = 0; j < st.npl_ents; j++) {
-                        if (st.pl_ents[j].pl_mdb_id == pl->mdb_id) ents[nents++] = j;
-                    }
-                    uint32_t pos = 1;
-                    for (int a = 0; a < nents; a++) {
-                        int targeted = 0;
-                        int64_t mid = st.pl_ents[ents[a]].mdb_id;
-                        for (int b = 0; b < nents; b++) {
-                            if (st.pl_ents[ents[b]].next_mdb_id == mid) { targeted = 1; break; }
+                for (int s = 0; s < nsibs; s++) {
+                    int is_tail = 0;
+                    for (int t = 0; t < nsibs; t++) {
+                        if (st.playlists[sibs[t]].next_mdb_id == st.playlists[sibs[s]].mdb_id) {
+                            is_tail = 1;
+                            break;
                         }
-                        if (!targeted && mid > 0) {
-                            int cur = ents[a];
-                            while (cur >= 0 && !ent_vis[cur]) {
-                                ent_vis[cur] = 1;
-                                int tidx = find_track_by_mdb_id(&st, st.pl_ents[cur].tr_mdb_id);
-                                if (tidx >= 0 && track_rb_id[tidx]) {
-                                    pe[out_npe].playlist_id = entry_pl_id;
-                                    pe[out_npe].track_id = track_rb_id[tidx];
-                                    pe[out_npe].entry_index = pos++;
-                                    out_npe++;
-                                }
-                                int64_t nxt = st.pl_ents[cur].next_mdb_id;
-                                int nidx = -1;
-                                if (nxt > 0) {
-                                    for (int b = 0; b < nents; b++) {
-                                        if (st.pl_ents[ents[b]].mdb_id == nxt && !ent_vis[ents[b]]) {
-                                            nidx = ents[b];
-                                            break;
-                                        }
+                    }
+                    if (!is_tail) {
+                        int cur = sibs[s];
+                        while (cur >= 0 && !pl_vis[cur] && ntgt < st.nplaylists) {
+                            pl_vis[cur] = 1;
+                            target_idx[ntgt++] = cur;
+                            int64_t nxt = st.playlists[cur].next_mdb_id;
+                            int next_idx = -1;
+                            if (nxt > 0) {
+                                for (int t = 0; t < nsibs; t++) {
+                                    if (st.playlists[sibs[t]].mdb_id == nxt && !pl_vis[sibs[t]]) {
+                                        next_idx = sibs[t];
+                                        break;
                                     }
                                 }
-                                cur = nidx;
+                            }
+                            cur = next_idx;
+                        }
+                    }
+                }
+                for (int s = 0; s < nsibs; s++) {
+                    if (!pl_vis[sibs[s]] && ntgt < st.nplaylists) {
+                        pl_vis[sibs[s]] = 1;
+                        target_idx[ntgt++] = sibs[s];
+                    }
+                }
+
+                uint32_t sort_idx = 1;
+                for (int o = 0; o < ntgt; o++) {
+                    int idx_p = target_idx[o];
+                    lib_playlist *pl = &st.playlists[idx_p];
+                    int is_fld = pl_has_child[idx_p] ? 1 : 0;
+
+                    pp[out_npl].id = pl->rb_id;
+                    pp[out_npl].parent_id = parent_rb;
+                    pp[out_npl].sort_order = sort_idx++;
+                    pp[out_npl].is_folder = is_fld;
+                    sq_copy_str(pp[out_npl].name, sizeof(pp[out_npl].name), pl->name);
+                    out_npl++;
+                    eng_pl_emitted++;
+
+                    if (!pl_has_tracks[idx_p]) continue;
+
+                    uint32_t entry_pl_id = pl->rb_id;
+                    if (is_fld) {
+                        entry_pl_id = next_pl_id++;
+                        pp[out_npl].id = entry_pl_id;
+                        pp[out_npl].parent_id = pl->rb_id;
+                        pp[out_npl].sort_order = 1;
+                        pp[out_npl].is_folder = 0;
+                        sq_copy_str(pp[out_npl].name, sizeof(pp[out_npl].name), pl->name);
+                        out_npl++;
+                        eng_pl_emitted++;
+                    }
+
+                    int *ents = (int *)malloc((size_t)(st.npl_ents + 1) * sizeof(int));
+                    int nents = 0;
+                    if (ents) {
+                        for (int j = 0; j < st.npl_ents; j++) {
+                            if (st.pl_ents[j].pl_mdb_id == pl->mdb_id) ents[nents++] = j;
+                        }
+                        uint32_t pos = 1;
+                        for (int a = 0; a < nents; a++) {
+                            int targeted = 0;
+                            int64_t mid = st.pl_ents[ents[a]].mdb_id;
+                            for (int b = 0; b < nents; b++) {
+                                if (st.pl_ents[ents[b]].next_mdb_id == mid) { targeted = 1; break; }
+                            }
+                            if (!targeted && mid > 0) {
+                                int cur = ents[a];
+                                while (cur >= 0 && !ent_vis[cur]) {
+                                    ent_vis[cur] = 1;
+                                    int tidx = find_track_for_ple(&st, &st.pl_ents[cur]);
+                                    if (tidx >= 0 && track_rb_id[tidx]) {
+                                        pe[out_npe].playlist_id = entry_pl_id;
+                                        pe[out_npe].track_id = track_rb_id[tidx];
+                                        pe[out_npe].entry_index = pos++;
+                                        out_npe++;
+                                        eng_pe_emitted++;
+                                    }
+                                    int64_t nxt = st.pl_ents[cur].next_mdb_id;
+                                    int nidx = -1;
+                                    if (nxt > 0) {
+                                        for (int b = 0; b < nents; b++) {
+                                            if (st.pl_ents[ents[b]].mdb_id == nxt && !ent_vis[ents[b]]) {
+                                                nidx = ents[b];
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    cur = nidx;
+                                }
                             }
                         }
-                    }
-                    for (int a = 0; a < nents; a++) {
-                        int cur = ents[a];
-                        if (ent_vis[cur]) continue;
-                        ent_vis[cur] = 1;
-                        int tidx = find_track_by_mdb_id(&st, st.pl_ents[cur].tr_mdb_id);
-                        if (tidx >= 0 && track_rb_id[tidx]) {
-                            pe[out_npe].playlist_id = entry_pl_id;
-                            pe[out_npe].track_id = track_rb_id[tidx];
-                            pe[out_npe].entry_index = pos++;
-                            out_npe++;
+                        for (int a = 0; a < nents; a++) {
+                            int cur = ents[a];
+                            if (ent_vis[cur]) continue;
+                            ent_vis[cur] = 1;
+                            int tidx = find_track_for_ple(&st, &st.pl_ents[cur]);
+                            if (tidx >= 0 && track_rb_id[tidx]) {
+                                pe[out_npe].playlist_id = entry_pl_id;
+                                pe[out_npe].track_id = track_rb_id[tidx];
+                                pe[out_npe].entry_index = pos++;
+                                out_npe++;
+                                eng_pe_emitted++;
+                            }
                         }
+                        free(ents);
                     }
-                    free(ents);
                 }
             }
+            elog("Engine m.db exported: %u non-empty playlists/folders, %u playlist entries (matched raw=%u)",
+                 eng_pl_emitted, eng_pe_emitted, eng_pe_matched_raw);
         }
         free(pl_has_child);
         free(pl_has_tracks);
+        free(pl_keep);
         free(pl_vis);
         free(ent_vis);
+        free(target_idx);
+        free(sibs);
     }
 
     /* 5c. Auto playlist for analyzed non-Rekordbox tracks (or all tracks when no RB pdb) */

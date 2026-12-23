@@ -151,6 +151,17 @@ PATCHES_XZ = [
     (0x251EA0, 0xE92D4070, 0xE12FFF1E, "pm: IPowerManager::notifyPreparedToStandby -> bx lr"),
     (0x2528C8, 0xE92D4038, 0xE12FFF1E, "pm: IPowerManager::notifyPermissionChanged -> bx lr"),
 
+    # --- UsbRbmMonitor::run() NULL sf_rbm handle guard (fixes SIGSEGV at read_sf_rbm+0xc / 0x2E3158) ---
+    # Replaces affinity/priority/setschedparamRR(37) prelude with:
+    #   add r4, r8, #76; ldr r0, [r8, #60]; cmp r0, #0; beq 0x29ac64; nop; nop
+    # When open_sf_rbm() succeeds the monitor loop runs normally; when NULL it exits cleanly (no crash, no RT spin).
+    (0x29ABAC, 0xE3A00004, 0xE288404C, "usb: UsbRbmMonitor::run() init r4=r8+76 (1/6)"),
+    (0x29ABB0, 0xEB02FFC7, 0xE598003C, "usb: UsbRbmMonitor::run() load sf_rbm* r0=[r8+60] (2/6)"),
+    (0x29ABB4, 0xE3A00003, 0xE3500000, "usb: UsbRbmMonitor::run() cmp r0, #0 (3/6)"),
+    (0x29ABB8, 0xEB02FFDD, 0x0A000029, "usb: UsbRbmMonitor::run() beq 0x29ac64 if NULL (4/6)"),
+    (0x29ABBC, 0xE3A00025, 0xE320F000, "usb: UsbRbmMonitor::run() nop (skip RT prio 37) (5/6)"),
+    (0x29ABC0, 0xEBF6884E, 0xE320F000, "usb: UsbRbmMonitor::run() nop (skip setschedparamRR) (6/6)"),
+
     # --- udev FIFO paths: /proc/udev_* -> /tmp/udev_* ---
     (0x47F85C, 0x6F72702F, 0x706D742F, "udev: '/proc/udev_usb1' -> '/tmp/udev_usb1' (1/4)"),
     (0x47F860, 0x64752F63, 0x6564752F, "udev: usb1 path (2/4)"),

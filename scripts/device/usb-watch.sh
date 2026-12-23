@@ -836,23 +836,64 @@ build_bind_shadow_view() {
   done
 
   # Merged PIONEER/USBANLZ: original Pxxx/<hash> + newly generated shadow Pxxx/<hash>
-  for root_a in "$mnt/PIONEER/USBANLZ" "$upper/PIONEER/USBANLZ"; do
-    [ -d "$root_a" ] || continue
-    for bucket in "$root_a"/P*; do
-      [ -d "$bucket" ] || continue
-      bname=${bucket##*/}
-      mkdir -p "$view/PIONEER/USBANLZ/$bname"
-      for hdir in "$bucket"/*; do
-        [ -d "$hdir" ] || continue
-        hname=${hdir##*/}
-        dst="$view/PIONEER/USBANLZ/$bname/$hname"
-        mkdir -p "$dst"
-        # Lower runs first; upper overrides only missing hashes (preserve genuine RB ANLZ)
-        if ! mountpoint -q "$dst" 2>/dev/null; then
-          bind_ro "$hdir" "$dst" || true
-        fi
-      done
+  # Fast path: if a Pxxx bucket exists on only ONE side, bind the whole bucket in 1 mount call.
+  for bsrc in "$mnt/PIONEER/USBANLZ"/P*; do
+    [ -d "$bsrc" ] || continue
+    bname=${bsrc##*/}
+    dst_b="$view/PIONEER/USBANLZ/$bname"
+    mkdir -p "$dst_b"
+    if [ ! -d "$upper/PIONEER/USBANLZ/$bname" ]; then
+      bind_ro "$bsrc" "$dst_b" || true
+      continue
+    fi
+    for hdir in "$bsrc"/*; do
+      [ -d "$hdir" ] || continue
+      hname=${hdir##*/}
+      dst="$dst_b/$hname"
+      mkdir -p "$dst"
+      bind_ro "$hdir" "$dst" || true
     done
+  done
+  for bsrc in "$upper/PIONEER/USBANLZ"/P*; do
+    [ -d "$bsrc" ] || continue
+    bname=${bsrc##*/}
+    dst_b="$view/PIONEER/USBANLZ/$bname"
+    mkdir -p "$dst_b"
+    if [ ! -d "$mnt/PIONEER/USBANLZ/$bname" ]; then
+      bind_ro "$bsrc" "$dst_b" || true
+      continue
+    fi
+    for hdir in "$bsrc"/*; do
+      [ -d "$hdir" ] || continue
+      hname=${hdir##*/}
+      dst="$dst_b/$hname"
+      if [ ! -d "$mnt/PIONEER/USBANLZ/$bname/$hname" ]; then
+        mkdir -p "$dst"
+        bind_ro "$hdir" "$dst" || true
+      fi
+    done
+  done
+  return 0
+}
+
+shadow_view_sane() {
+  src_mnt=$1
+  tgt_mnt=$2
+  [ -s "$tgt_mnt/PIONEER/rekordbox/export.pdb" ] || return 1
+  for entry in "$src_mnt"/*; do
+    [ -e "$entry" ] || continue
+    name=${entry##*/}
+    [ "$name" = "PIONEER" ] && continue
+    [ -e "$tgt_mnt/$name" ] || return 1
+    if [ -d "$entry" ]; then
+      # Ensure directory bind actually propagated (not an empty stub dir)
+      for sub in "$entry"/*; do
+        [ -e "$sub" ] || break
+        sname=${sub##*/}
+        [ -e "$tgt_mnt/$name/$sname" ] || return 1
+        break
+      done
+    fi
   done
   return 0
 }
@@ -864,35 +905,53 @@ apply_shadow_mount() {
   sf=$(eng2rb_shadow_dir_file "$slot")
   shdir=""
   [ -f "$sf" ] && shdir=$(cat "$sf" 2>/dev/null || true)
-  [ -n "$shdir" ] && [ -f "$shdir/upper/PIONEER/rekordbox/export.pdb" ] || return 1
+  [ -n "$shdir" ] && [ -s "$shdir/upper/PIONEER/rekordbox/export.pdb" ] || return 1
 
   unmount_tree_under "$ch_mnt"
   mkdir -p "$ch_mnt"
 
   # Preferred: read-only multi-lower overlayfs (zero writes to USB/SD, no workdir needed on RK3288)
   if grep -qw overlay /proc/filesystems 2>/dev/null; then
-    if mount -t overlay overlay -o "ro,lowerdir=$shdir/upper:$mnt" "$ch_mnt" 2>/dev/null; then
-      log "eng2rb[usb$slot]: mounted zero-write multi-lower overlayfs ($shdir/upper:$mnt -> $ch_mnt)"
-      return 0
+    ovl_err=""
+    if ovl_err=$(mount -t overlay overlay -o "ro,lowerdir=$shdir/upper:$mnt" "$ch_mnt" 2>&1); then
+      if shadow_view_sane "$mnt" "$ch_mnt"; then
+        log "eng2rb[usb$slot]: mounted zero-write multi-lower overlayfs ($shdir/upper:$mnt -> $ch_mnt)"
+        return 0
+      fi
+      unmount_tree_under "$ch_mnt"
     fi
     mkdir -p "$shdir/work"
     rm -rf "$shdir/work"/* 2>/dev/null || true
-    if mount -t overlay overlay -o "ro,lowerdir=$mnt,upperdir=$shdir/upper,workdir=$shdir/work" "$ch_mnt" 2>/dev/null; then
-      log "eng2rb[usb$slot]: mounted zero-write overlayfs ($mnt + $shdir/upper -> $ch_mnt)"
-      return 0
+    if ovl_err2=$(mount -t overlay overlay -o "ro,lowerdir=$mnt,upperdir=$shdir/upper,workdir=$shdir/work" "$ch_mnt" 2>&1); then
+      if shadow_view_sane "$mnt" "$ch_mnt"; then
+        log "eng2rb[usb$slot]: mounted zero-write overlayfs ($mnt + $shdir/upper -> $ch_mnt)"
+        return 0
+      fi
+      unmount_tree_under "$ch_mnt"
     fi
-    log "eng2rb[usb$slot]: overlayfs mount failed — falling back to read-only bind view"
+    if [ ! -f /tmp/eng2rb_ovl_err_logged ]; then
+      : > /tmp/eng2rb_ovl_err_logged 2>/dev/null || true
+      log "eng2rb[usb$slot]: overlayfs failed (${ovl_err:-n/a} | ${ovl_err2:-n/a}) — falling back to direct read-only bind view"
+    else
+      log "eng2rb[usb$slot]: overlayfs mount failed — falling back to direct read-only bind view"
+    fi
   fi
 
-  # Fallback: pure read-only tmpfs bind-mount view (works on kernels without overlayfs)
-  if build_bind_shadow_view "$mnt" "$shdir/upper" "$shdir/view"; then
-    if mount --bind "$shdir/view" "$ch_mnt" 2>/dev/null; then
-      log "eng2rb[usb$slot]: mounted zero-write bind view ($shdir/view -> $ch_mnt)"
+  # Fallback: build read-only bind-mount view DIRECTLY inside $ch_mnt.
+  # Never mount --bind "$shdir/view" "$ch_mnt": non-recursive bind hides all child mounts!
+  unmount_tree_under "$shdir/view"
+  rm -rf "$shdir/view" 2>/dev/null || true
+  if build_bind_shadow_view "$mnt" "$shdir/upper" "$ch_mnt"; then
+    if shadow_view_sane "$mnt" "$ch_mnt"; then
+      log "eng2rb[usb$slot]: mounted zero-write direct bind view ($mnt + $shdir/upper -> $ch_mnt)"
       return 0
     fi
+    log "eng2rb[usb$slot]: direct bind view failed sanity check — reverting to direct mount"
+    unmount_tree_under "$ch_mnt"
   fi
 
   # Safety fallback: restore original direct mount so USB stays 100% playable
+  mkdir -p "$ch_mnt"
   mount --bind "$mnt" "$ch_mnt" 2>/dev/null || true
   log "eng2rb[usb$slot]: shadow mount failed — reverted to direct mount"
   return 1

@@ -301,11 +301,13 @@ typedef struct {
     uint8_t *page_cache;
 } sq_db;
 
+#define SQ_MAX_COLS 128
+
 typedef struct {
     char name[64];
     uint32_t rootpage;
-    char sql[2048];
-    char cols[64][64];
+    char sql[8192];
+    char cols[SQ_MAX_COLS][64];
     int ncols;
 } sq_table_info;
 
@@ -571,9 +573,9 @@ static int sq_walk_btree(sq_db *db, uint32_t pno, int depth, sq_row_cb cb, void 
                 if (!payload) continue;
                 pp = payload;
             }
-            sq_val vals[96];
+            sq_val vals[SQ_MAX_COLS];
             int ncols = 0;
-            if (sq_decode_record(pp, P, vals, 96, &ncols) == 0) {
+            if (sq_decode_record(pp, P, vals, SQ_MAX_COLS, &ncols) == 0) {
                 int rc = cb((int64_t)rowid_u, vals, ncols, ctx);
                 if (rc != 0) {
                     free(payload);
@@ -595,8 +597,23 @@ static void sq_parse_create_cols(sq_table_info *ti)
     if (!p) return;
     p++;
     int depth = 1;
-    while (*p && depth > 0 && ti->ncols < 64) {
-        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    while (*p && depth > 0 && ti->ncols < SQ_MAX_COLS) {
+        /* Skip whitespace and SQL line/block comments */
+        for (;;) {
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            if (p[0] == '-' && p[1] == '-') {
+                p += 2;
+                while (*p && *p != '\n') p++;
+                continue;
+            }
+            if (p[0] == '/' && p[1] == '*') {
+                p += 2;
+                while (*p && !(p[0] == '*' && p[1] == '/')) p++;
+                if (*p) p += 2;
+                continue;
+            }
+            break;
+        }
         if (*p == ')') break;
         /* Skip table constraints like PRIMARY KEY, UNIQUE, FOREIGN KEY, CHECK, CONSTRAINT */
         const char *start = p;
@@ -619,9 +636,6 @@ static void sq_parse_create_cols(sq_table_info *ti)
             if (*p == endch) p++;
             ti->ncols++;
         } else if (!is_constraint && k > 0) {
-            strncpy(ti->cols[ti->ncols], kw, 63);
-            ti->cols[ti->ncols][63] = 0;
-            /* Preserve exact case from SQL */
             int n = k < 63 ? k : 63;
             memcpy(ti->cols[ti->ncols], start, (size_t)n);
             ti->cols[ti->ncols][n] = 0;
@@ -629,6 +643,17 @@ static void sq_parse_create_cols(sq_table_info *ti)
         }
         /* Advance to comma at depth 1 or closing paren */
         while (*p && depth > 0) {
+            if (p[0] == '-' && p[1] == '-') {
+                p += 2;
+                while (*p && *p != '\n') p++;
+                continue;
+            }
+            if (p[0] == '/' && p[1] == '*') {
+                p += 2;
+                while (*p && !(p[0] == '*' && p[1] == '/')) p++;
+                if (*p) p += 2;
+                continue;
+            }
             if (*p == '(') depth++;
             else if (*p == ')') {
                 depth--;
@@ -636,10 +661,16 @@ static void sq_parse_create_cols(sq_table_info *ti)
             } else if (*p == ',' && depth == 1) {
                 p++;
                 break;
-            } else if (*p == '\'' || *p == '"') {
+            } else if (*p == '\'' || *p == '"' || *p == '`') {
                 char q = *p++;
-                while (*p && *p != q) p++;
-                if (*p == q) p++;
+                while (*p) {
+                    if (*p == q) {
+                        p++;
+                        if (*p == q) { p++; continue; }
+                        break;
+                    }
+                    p++;
+                }
                 continue;
             }
             p++;

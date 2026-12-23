@@ -361,14 +361,37 @@ static int db_hud_compute_layout(int log_w, int log_h,
     for (int i = 0; i < count; i++)
         total_w += row1[i].w + (i > 0 ? top_gap : 0);
 
+    /* Optional horizontal shift for top-center mode (default +15% right on XDJ-RX3
+     * so [+]/[SET] clears rx3-toolkit's REMAIN bar while staying left of INFO). */
+    int shift_px = 0;
+    if (st->pos == DB_HUD_POS_TOP_CENTER) {
+        const char *sp = getenv("DUALBOOT_HUD_SHIFT_PCT");
+        int pct = compact ? 0 : 15;
+        if (sp && *sp) {
+            int neg = 0;
+            const char *q = sp;
+            while (*q == ' ' || *q == '\t') q++;
+            if (*q == '-') { neg = 1; q++; }
+            else if (*q == '+') { q++; }
+            if (*q >= '0' && *q <= '9') {
+                int v = db_hud_atoi(q);
+                if (v > 40) v = 40;
+                pct = neg ? -v : v;
+            }
+        }
+        shift_px = (log_w * pct) / 100;
+    }
+    int anchor_cx = (log_w / 2) + shift_px;
+
     int x;
     if (st->pos == DB_HUD_POS_TOP_LEFT)
         x = margin;
     else if (st->pos == DB_HUD_POS_TOP_CENTER)
-        x = (log_w - total_w) / 2;
+        x = anchor_cx - (total_w / 2);
     else
         x = log_w - margin - total_w;
     if (x < margin) x = margin;
+    if (x + total_w > log_w - margin) x = log_w - margin - total_w;
 
     int out = 0;
     for (int i = 0; i < count && out < max_btns; i++) {
@@ -398,10 +421,11 @@ static int db_hud_compute_layout(int log_w, int log_h,
     if (st->pos == DB_HUD_POS_TOP_LEFT)
         rx = margin;
     else if (st->pos == DB_HUD_POS_TOP_CENTER)
-        rx = (log_w - row2_w) / 2;
+        rx = anchor_cx - (row2_w / 2);
     else
         rx = log_w - margin - row2_w;
     if (rx < margin) rx = margin;
+    if (rx + row2_w > log_w - margin) rx = log_w - margin - row2_w;
     for (int s = 0; s < 6 && out < max_btns; s++) {
         DualBootHudBtn *b = &btns[out++];
         memset(b, 0, sizeof(*b));
@@ -468,10 +492,11 @@ static int db_hud_compute_layout(int log_w, int log_h,
         if (st->pos == DB_HUD_POS_TOP_LEFT)
             sx = margin;
         else if (st->pos == DB_HUD_POS_TOP_CENTER)
-            sx = (log_w - row3_w) / 2;
+            sx = anchor_cx - (row3_w / 2);
         else
             sx = log_w - margin - row3_w;
         if (sx < margin) sx = margin;
+        if (sx + row3_w > log_w - margin) sx = log_w - margin - row3_w;
         for (int i = 0; i < n3 && out < max_btns; i++) {
             row3[i].x = sx;
             row3[i].y = row3_y;
