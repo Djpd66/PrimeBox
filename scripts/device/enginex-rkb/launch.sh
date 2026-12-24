@@ -276,7 +276,7 @@ else
     log_line "DirectFB module installed: $DFB_SYS_DIR/libdirectfb_fbdev.so (from $DFB_SO)"
 fi
 
-rm -f /tmp/guard_LocalDBServer /tmp/req_LocalDBServer /tmp/knobshim.log /tmp/audioshim.log /tmp/fbshim-tsc.log /tmp/rx3-toolkit.log /tmp/dfbdig*.log /tmp/crash.log /tmp/rot_surface.dump /tmp/dualboot_hud_ui /tmp/dualboot_hud_ui.tmp /tmp/dualboot_menu_req /tmp/dualboot_hud_cmd
+rm -f /tmp/guard_LocalDBServer /tmp/req_LocalDBServer /tmp/knobshim.log /tmp/audioshim.log /tmp/fbshim-tsc.log /tmp/rx3-toolkit.log /tmp/dfbdig*.log /tmp/crash.log /tmp/rot_surface.dump /tmp/dualboot_hud_ui /tmp/dualboot_hud_ui.tmp /tmp/dualboot_menu_req /tmp/dualboot_hud_cmd /tmp/dualboot_eject_req
 rm -f /data/rbp-p.log /data/edb_d.log
 
 export EDB_BIN=/usr/bin
@@ -299,6 +299,15 @@ sh "$USB_WATCH" stop >/dev/null 2>&1 || true
 
 RBP_PID=""
 STOPPING=0
+
+unmount_tree_under() {
+    _root="${1%/}"
+    [ -n "$_root" ] || return 0
+    _mps=$(awk -v p="$_root" '$2 == p || index($2, p "/") == 1 { print $2 }' /proc/mounts 2>/dev/null | sort -r)
+    for _mp in $_mps; do
+        umount "$_mp" 2>/dev/null || umount -l "$_mp" 2>/dev/null || true
+    done
+}
 
 cleanup() {
     STOPPING=1
@@ -323,12 +332,11 @@ cleanup() {
     kill_runtime_procs -9 0
     sync
     for s in usb1 usb2; do
-        mountpoint -q "$CHROOT_DIR/media/$s/sda1" && { umount "$CHROOT_DIR/media/$s/sda1" 2>/dev/null || umount -l "$CHROOT_DIR/media/$s/sda1" 2>/dev/null || true; }
-        mountpoint -q "/media/$s/sda1" && { umount "/media/$s/sda1" 2>/dev/null || umount -l "/media/$s/sda1" 2>/dev/null || true; }
+        unmount_tree_under "$CHROOT_DIR/media/$s/sda1"
+        unmount_tree_under "/media/$s/sda1"
     done
-    if mountpoint -q "$CHROOT_DIR/data/rx3-toolkit" 2>/dev/null; then
-        umount "$CHROOT_DIR/data/rx3-toolkit" 2>/dev/null || umount -l "$CHROOT_DIR/data/rx3-toolkit" 2>/dev/null || true
-    fi
+    unmount_tree_under /tmp/dualboot-extra
+    unmount_tree_under "$CHROOT_DIR/data/rx3-toolkit"
     systemctl start edisksd.service 2>/dev/null || true
 }
 

@@ -874,7 +874,7 @@ static void encode_column_row(rb_buf *r, uint16_t id, uint16_t col_id, const cha
     rbb_free(&u16);
 }
 
-static int rb_write_export_pdb(const char *pdb_path,
+static int __attribute__((unused)) rb_write_export_pdb(const char *pdb_path,
                                const pdb_track_rec *tracks, uint32_t ntracks,
                                const pdb_named_rec *genres, uint32_t ngenres,
                                const pdb_named_rec *artists, uint32_t nartists,
@@ -974,6 +974,154 @@ static int rb_write_export_pdb(const char *pdb_path,
     int rc = rb_atomic_write(pdb_path, w.pages, (size_t)w.num_pages * PDB_PAGE_SIZE);
     free(w.pages);
     return rc;
+}
+
+/* ---------------- Streaming DeviceSQL export.pdb writer (<1 MB RAM) ---------------- */
+
+typedef struct {
+    FILE *fp;
+    char tmp_path[1152];
+    char final_path[1088];
+    uint32_t num_pages;
+    uint32_t first[PDB_NUM_TABLES];
+    uint32_t last[PDB_NUM_TABLES];
+    uint32_t empty[PDB_NUM_TABLES];
+    /* active table state */
+    uint32_t cur_table;
+    uint32_t cur_page_idx;
+    uint8_t pg[PDB_PAGE_SIZE];
+    uint16_t row_offs[128];
+    uint32_t page_rows;
+    uint16_t heap_used;
+    int table_open;
+    int err;
+} pdb_stream;
+
+static int pdb_stream_write_page(pdb_stream *s, uint32_t page_idx, const uint8_t *buf)
+{
+    if (fseeko(s->fp, (off_t)page_idx * (off_t)PDB_PAGE_SIZE, SEEK_SET) != 0) return -1;
+    if (fwrite(buf, 1, PDB_PAGE_SIZE, s->fp) != PDB_PAGE_SIZE) return -1;
+    return 0;
+}
+
+static int pdb_stream_open(pdb_stream *s, const char *pdb_path)
+{
+    memset(s, 0, sizeof(*s));
+    sq_copy_str(s->final_path, sizeof(s->final_path), pdb_path);
+    snprintf(s->tmp_path, sizeof(s->tmp_path), "%s.tmp.%ld", pdb_path, (long)getpid());
+    s->fp = fopen(s->tmp_path, "wb+");
+    if (!s->fp) return -1;
+    /* Reserve page 0 header */
+    memset(s->pg, 0, PDB_PAGE_SIZE);
+    if (fwrite(s->pg, 1, PDB_PAGE_SIZE, s->fp) != PDB_PAGE_SIZE) {
+        fclose(s->fp); s->fp = NULL; unlink(s->tmp_path);
+        return -1;
+    }
+    s->num_pages = 1;
+    return 0;
+}
+
+static void pdb_stream_abort(pdb_stream *s)
+{
+    if (s->fp) { fclose(s->fp); s->fp = NULL; }
+    if (s->tmp_path[0]) unlink(s->tmp_path);
+}
+
+static int pdb_stream_begin_table(pdb_stream *s, uint32_t table_type)
+{
+    if (s->err || table_type >= PDB_NUM_TABLES) return -1;
+    s->cur_table = table_type;
+    s->cur_page_idx = s->num_pages++;
+    s->first[table_type] = s->cur_page_idx;
+    s->last[table_type] = s->cur_page_idx;
+    pdb_init_data_page(s->pg, s->cur_page_idx, table_type, 0x24);
+    s->page_rows = 0;
+    s->heap_used = 0;
+    s->table_open = 1;
+    return 0;
+}
+
+static int pdb_stream_put_row(pdb_stream *s, const uint8_t *row_data, size_t row_len)
+{
+    if (s->err || !s->table_open) return -1;
+    size_t rlen = (row_len + 3u) & ~3u;
+    if (rlen > PDB_PAGE_SIZE - 0x28 - 36) return -1;
+    uint32_t next_groups = (s->page_rows + 1 + 15) / 16;
+    size_t avail = (PDB_PAGE_SIZE - 0x28) - next_groups * 36;
+    if (s->page_rows > 0 && (s->page_rows >= 120 || (size_t)s->heap_used + rlen > avail)) {
+        uint32_t prev_idx = s->cur_page_idx;
+        uint32_t next_idx = s->num_pages++;
+        pdb_finalize_page(s->pg, s->page_rows, s->row_offs, s->heap_used);
+        rb_w32le(s->pg + 0x0C, next_idx);
+        if (pdb_stream_write_page(s, prev_idx, s->pg) != 0) { s->err = 1; return -1; }
+        s->cur_page_idx = next_idx;
+        s->last[s->cur_table] = next_idx;
+        pdb_init_data_page(s->pg, next_idx, s->cur_table, 0x24);
+        s->page_rows = 0;
+        s->heap_used = 0;
+    }
+    s->row_offs[s->page_rows] = s->heap_used;
+    memcpy(s->pg + 0x28 + s->heap_used, row_data, row_len);
+    s->heap_used = (uint16_t)(s->heap_used + rlen);
+    s->page_rows++;
+    return 0;
+}
+
+static int pdb_stream_end_table(pdb_stream *s)
+{
+    if (s->err || !s->table_open) return -1;
+    uint32_t t = s->cur_table;
+    if (s->page_rows == 0) {
+        /* Empty table: single empty sentinel page */
+        pdb_init_data_page(s->pg, s->cur_page_idx, t, 0x64);
+        if (pdb_stream_write_page(s, s->cur_page_idx, s->pg) != 0) { s->err = 1; return -1; }
+        s->first[t] = s->cur_page_idx;
+        s->last[t] = s->cur_page_idx;
+        s->empty[t] = s->cur_page_idx;
+    } else {
+        uint32_t empty_idx = s->num_pages++;
+        pdb_finalize_page(s->pg, s->page_rows, s->row_offs, s->heap_used);
+        rb_w32le(s->pg + 0x0C, empty_idx);
+        if (pdb_stream_write_page(s, s->cur_page_idx, s->pg) != 0) { s->err = 1; return -1; }
+        s->last[t] = s->cur_page_idx;
+        s->empty[t] = empty_idx;
+        pdb_init_data_page(s->pg, empty_idx, t, 0x64);
+        if (pdb_stream_write_page(s, empty_idx, s->pg) != 0) { s->err = 1; return -1; }
+    }
+    s->table_open = 0;
+    return 0;
+}
+
+static int pdb_stream_finish(pdb_stream *s)
+{
+    if (s->err || !s->fp) { pdb_stream_abort(s); return -1; }
+    memset(s->pg, 0, PDB_PAGE_SIZE);
+    rb_w32le(s->pg + 0x00, 0);
+    rb_w32le(s->pg + 0x04, PDB_PAGE_SIZE);
+    rb_w32le(s->pg + 0x08, PDB_NUM_TABLES);
+    rb_w32le(s->pg + 0x0C, s->num_pages);
+    rb_w32le(s->pg + 0x10, 1);
+    rb_w32le(s->pg + 0x14, 1);
+    rb_w32le(s->pg + 0x18, 0);
+    for (uint32_t t = 0; t < PDB_NUM_TABLES; t++) {
+        uint8_t *td = s->pg + 0x1C + t * 16;
+        rb_w32le(td + 0x00, t);
+        rb_w32le(td + 0x04, s->empty[t]);
+        rb_w32le(td + 0x08, s->first[t]);
+        rb_w32le(td + 0x0C, s->last[t]);
+    }
+    if (pdb_stream_write_page(s, 0, s->pg) != 0 || fflush(s->fp) != 0) {
+        pdb_stream_abort(s);
+        return -1;
+    }
+    (void)fsync(fileno(s->fp));
+    if (fclose(s->fp) != 0) { s->fp = NULL; unlink(s->tmp_path); return -1; }
+    s->fp = NULL;
+    if (rename(s->tmp_path, s->final_path) != 0) {
+        unlink(s->tmp_path);
+        return -1;
+    }
+    return 0;
 }
 
 /* ---------------- Read-only DeviceSQL export.pdb parser ---------------- */

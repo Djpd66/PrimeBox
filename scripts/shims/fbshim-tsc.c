@@ -777,6 +777,27 @@ static int hud_handle_touch_down(int sx, int sy)
         return 1;
     }
 
+    if (hit >= DB_HUD_BTN_DRV0 && hit < DB_HUD_BTN_DRV0 + DB_HUD_MAX_DRIVES) {
+        int idx = hit - DB_HUD_BTN_DRV0;
+        if (idx >= 0 && idx < st.ndrives && st.drv_dev[idx][0]) {
+            if (st.drv_slot[idx] == 1 || st.drv_slot[idx] == 2) {
+                tlog("hud: drive %s (%s) already active on slot %d\n",
+                     st.drv_lbl[idx], st.drv_dev[idx], st.drv_slot[idx]);
+            } else {
+                char payload[48];
+                snprintf(payload, sizeof(payload), "swap %s\n", st.drv_dev[idx]);
+                hud_write_req(DB_HUD_EJECT_REQ_PATH, payload);
+                tlog("hud: requested playlist swap to %s (%s)\n",
+                     st.drv_lbl[idx], st.drv_dev[idx]);
+            }
+        }
+        st.drawer_open = 0;
+        st.armed_slot = 0;
+        st.armed_until_ms = 0;
+        db_hud_write_ui_state(&st);
+        return 1;
+    }
+
     if (hit == DB_HUD_BTN_SLOT1 || hit == DB_HUD_BTN_SLOT2) {
         int slot = (hit == DB_HUD_BTN_SLOT2) ? 2 : 1;
         int is_internal = (slot == 2) ? st.slot2_internal : st.slot1_internal;

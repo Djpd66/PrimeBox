@@ -41,6 +41,7 @@ PIDFILE=/tmp/usbwatch.pid
 EJECT_REQ=/tmp/dualboot_eject_req
 EJECTED_FILE=/tmp/dualboot_ejected
 STATE_FILE=/tmp/dualboot_usb_state
+EXTRA_MNT_BASE=/tmp/dualboot-extra
 BUSES="${USBWATCH_BUSES:-3 4}"
 POLL="${USBWATCH_POLL:-0.25}"
 TIMEOUT_BIN=/data/timeout
@@ -259,7 +260,7 @@ list_storage_devs() {
 existing_mount_of() {
   part=$1
   awk -v dev="/dev/$part" '
-    $1 == dev && $2 !~ /^\/media\/usb[12](\/|$)/ && $2 !~ /rbx3-run|xz-run/ {
+    $1 == dev && $2 !~ /^\/media\/usb[12](\/|$)/ && $2 !~ /^\/tmp\/dualboot-extra(\/|$)/ && $2 !~ /rbx3-run|xz-run/ {
       gsub(/\\040/, " ", $2);
       gsub(/\\011/, "\t", $2);
       print $2;
@@ -418,15 +419,46 @@ notify_slot() {
   return 1
 }
 
+is_mount_ro() {
+  _mp=$1
+  awk -v mp="$_mp" '
+    {
+      p=$2; gsub(/\\040/, " ", p); gsub(/\\011/, "\t", p);
+      if (p == mp) {
+        if ($4 ~ /(^|,)ro(,|$)/) found=1;
+        else found=0;
+      }
+    }
+    END { exit !(found == 1) }
+  ' /proc/mounts 2>/dev/null
+}
+
+enforce_ro_bind() {
+  _mp=$1
+  _tag=$2
+  if ! is_mount_ro "$_mp"; then
+    mount -o remount,ro,bind "$_mp" 2>/dev/null || mount -o remount,ro "$_mp" 2>/dev/null || true
+  fi
+  if is_mount_ro "$_mp"; then
+    log "ro-guard[$_tag]: verified READ-ONLY ($_mp) — Engine DJ library write-protected"
+    return 0
+  fi
+  log "ro-guard[$_tag]: WARNING could not confirm ro flag on $_mp"
+  return 1
+}
+
 mount_part_with_fallback() {
   part=$1
   mnt=$2
 
-  # Reuse EngineX's existing mountpoint via bind-mount when available
+  # Reuse EngineX's existing mountpoint via strictly READ-ONLY bind-mount when available.
+  # Per-bind MS_RDONLY protects physical drives & Engine Library/Database2/m.db from
+  # any writes by XDJ-RX3/XDJ-XZ rbp while leaving EngineX's host mount untouched.
   existing=$(existing_mount_of "$part")
   if [ -n "$existing" ] && mountpoint -q "$existing" 2>/dev/null; then
     if mount --bind "$existing" "$mnt" 2>/dev/null; then
-      log "attach: bind-reused EngineX mount '$existing' (/dev/$part) -> $mnt"
+      enforce_ro_bind "$mnt" "$part" || true
+      log "attach: bind-reused EngineX mount '$existing' (/dev/$part) READ-ONLY -> $mnt"
       return 0
     fi
   fi
@@ -434,32 +466,32 @@ mount_part_with_fallback() {
   fstype=$(blkid -s TYPE -o value "/dev/$part" 2>/dev/null)
   [ -n "$fstype" ] || fstype=vfat
 
+  # ALWAYS mount physical drives READ-ONLY (ro) so Pioneer rbp can NEVER corrupt Engine DJ m.db
   case "$fstype" in
     vfat|msdos)
-      mount -t vfat -o flush,rw,noatime,shortname=mixed,dmask=000,fmask=000,codepage=437,iocharset=iso8859-1,usefree,utf8 "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (vfat full) -> $mnt"; return 0; }
-      mount -t vfat -o rw,noatime,shortname=mixed,dmask=000,fmask=000,utf8 "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (vfat utf8) -> $mnt"; return 0; }
-      mount -t vfat -o rw,noatime,shortname=mixed "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (vfat basic) -> $mnt"; return 0; }
-      mount -t vfat -o rw,noatime "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (vfat minimal) -> $mnt"; return 0; }
+      mount -t vfat -o ro,noatime,shortname=mixed,dmask=022,fmask=133,codepage=437,iocharset=iso8859-1,utf8 "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (vfat ro full) -> $mnt"; return 0; }
+      mount -t vfat -o ro,noatime,shortname=mixed,utf8 "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (vfat ro utf8) -> $mnt"; return 0; }
+      mount -t vfat -o ro,noatime,shortname=mixed "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (vfat ro basic) -> $mnt"; return 0; }
+      mount -t vfat -o ro,noatime "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (vfat ro minimal) -> $mnt"; return 0; }
       ;;
     exfat)
-      mount -t exfat -o rw,noatime,iocharset=utf8 "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (exfat utf8) -> $mnt"; return 0; }
-      mount -t exfat -o rw,noatime "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (exfat) -> $mnt"; return 0; }
+      mount -t exfat -o ro,noatime,iocharset=utf8 "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (exfat ro utf8) -> $mnt"; return 0; }
+      mount -t exfat -o ro,noatime "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (exfat ro) -> $mnt"; return 0; }
       ;;
     hfsplus)
-      mount -t hfsplus -o force,rw,noatime "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (hfsplus force) -> $mnt"; return 0; }
       mount -t hfsplus -o ro,noatime "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (hfsplus ro) -> $mnt"; return 0; }
       ;;
     ntfs|ntfs3)
-      mount -t ntfs3 -o rw,noatime "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (ntfs3) -> $mnt"; return 0; }
+      mount -t ntfs3 -o ro,noatime "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (ntfs3 ro) -> $mnt"; return 0; }
       mount -o ro,noatime "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part (ntfs ro) -> $mnt"; return 0; }
       ;;
     *)
-      mount -o rw,noatime "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part ($fstype rw) -> $mnt"; return 0; }
-      mount "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part ($fstype) -> $mnt"; return 0; }
+      mount -o ro,noatime "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part ($fstype ro) -> $mnt"; return 0; }
+      mount -o ro "/dev/$part" "$mnt" 2>/dev/null && { log "attach: mounted /dev/$part ($fstype ro minimal) -> $mnt"; return 0; }
       ;;
   esac
 
-  log "attach: FAILED to mount /dev/$part (fstype=$fstype) -> $mnt"
+  log "attach: FAILED to mount /dev/$part ro (fstype=$fstype) -> $mnt"
   return 1
 }
 
@@ -482,23 +514,21 @@ attach_slot() {
 
   mkdir -p "$ch_mnt"
   if ! mountpoint -q "$ch_mnt" 2>/dev/null; then
-    if ! mount --bind "$mnt" "$ch_mnt" 2>/dev/null; then
-      log "attach[usb$slot]: chroot bind $mnt -> $ch_mnt failed"
+    if ! bind_ro "$mnt" "$ch_mnt"; then
+      log "attach[usb$slot]: chroot ro-bind $mnt -> $ch_mnt failed"
       return 1
     fi
-    log "attach[usb$slot]: chroot bind ok ($ch_mnt)"
+    enforce_ro_bind "$ch_mnt" "usb$slot-chroot" || true
+    log "attach[usb$slot]: chroot ro-bind ok ($ch_mnt)"
+  else
+    enforce_ro_bind "$ch_mnt" "usb$slot-chroot" || true
+  fi
+  if has_engine_mdb "$mnt"; then
+    log "ro-guard[usb$slot]: Engine DJ library detected on $dev — strictly read-only (zero writes possible)"
   fi
 
-  # Phase 1 instant Engine DJ playlists: expose playlists/beatgrids/cues BEFORE first notify
-  if [ "$DUALBOOTDENONENGINE_AUTO_ANALYZE" = "1" ] && [ -n "$ENG2RB_BIN" ] && [ -x "$ENG2RB_BIN" ] \
-     && has_engine_mdb "$mnt" \
-     && [ ! -e "$mnt/DUALBOOTDENONENGINE-WAVE-OFF" ] && [ ! -e "$mnt/ENGINEX-RB-OFF" ]; then
-    if ! eng2rb_any_running; then
-      if try_fast_playlists_sync "$slot"; then
-        apply_shadow_mount "$slot" >/dev/null 2>&1 || true
-      fi
-    fi
-  fi
+  # Attach immediately without blocking usb2; async Phase 1 scheduler runs right after
+  # both drives are mounted and notified to rbp.
 
   # Fast path: skip redundant umount+wait on clean first attach
   if [ "$was_mounted" -eq 1 ]; then
@@ -911,7 +941,7 @@ apply_shadow_mount() {
   mkdir -p "$ch_mnt"
 
   # Preferred: read-only multi-lower overlayfs (zero writes to USB/SD, no workdir needed on RK3288)
-  if grep -qw overlay /proc/filesystems 2>/dev/null; then
+  if [ ! -f /tmp/eng2rb_ovl_disabled ] && grep -qw overlay /proc/filesystems 2>/dev/null; then
     ovl_err=""
     if ovl_err=$(mount -t overlay overlay -o "ro,lowerdir=$shdir/upper:$mnt" "$ch_mnt" 2>&1); then
       if shadow_view_sane "$mnt" "$ch_mnt"; then
@@ -929,9 +959,10 @@ apply_shadow_mount() {
       fi
       unmount_tree_under "$ch_mnt"
     fi
+    : > /tmp/eng2rb_ovl_disabled 2>/dev/null || true
     if [ ! -f /tmp/eng2rb_ovl_err_logged ]; then
       : > /tmp/eng2rb_ovl_err_logged 2>/dev/null || true
-      log "eng2rb[usb$slot]: overlayfs failed (${ovl_err:-n/a} | ${ovl_err2:-n/a}) — falling back to direct read-only bind view"
+      log "eng2rb[usb$slot]: overlayfs failed (${ovl_err:-n/a} | ${ovl_err2:-n/a}) — disabling overlayfs for session, using direct read-only bind view"
     else
       log "eng2rb[usb$slot]: overlayfs mount failed — falling back to direct read-only bind view"
     fi
@@ -950,10 +981,11 @@ apply_shadow_mount() {
     unmount_tree_under "$ch_mnt"
   fi
 
-  # Safety fallback: restore original direct mount so USB stays 100% playable
+  # Safety fallback: restore strictly READ-ONLY direct bind so USB stays playable & Engine DJ safe
   mkdir -p "$ch_mnt"
-  mount --bind "$mnt" "$ch_mnt" 2>/dev/null || true
-  log "eng2rb[usb$slot]: shadow mount failed — reverted to direct mount"
+  bind_ro "$mnt" "$ch_mnt" || true
+  enforce_ro_bind "$ch_mnt" "usb$slot-fallback" || true
+  log "eng2rb[usb$slot]: shadow mount failed — reverted to direct read-only mount"
   return 1
 }
 
@@ -977,11 +1009,106 @@ refresh_slot_for_eng2rb() {
   return 1
 }
 
+drive_hub_label() {
+  _d=$1
+  _p=$2
+  _pref="USB"
+  if is_internal_drive "$_d"; then
+    _pref="SATA"
+  elif is_sd_card "$_d"; then
+    _pref="SD"
+  fi
+  _lbl=$(blkid -s LABEL -o value "/dev/$_p" 2>/dev/null | tr -cd 'A-Za-z0-9_-' | cut -c1-16 || true)
+  if [ -n "$_lbl" ]; then
+    echo "${_pref}_${_lbl}_${_d}"
+  else
+    echo "${_pref}_${_d}"
+  fi
+}
+
+cleanup_hub2_mounts() {
+  unmount_tree_under "$CH_MNT2"
+  if mountpoint -q "$CH_MNT2" 2>/dev/null; then
+    umount "$CH_MNT2" 2>/dev/null || umount -l "$CH_MNT2" 2>/dev/null || true
+  fi
+  unmount_tree_under "$EXTRA_MNT_BASE"
+  if [ -d "$EXTRA_MNT_BASE" ]; then
+    for _ed in "$EXTRA_MNT_BASE"/*; do
+      [ -d "$_ed" ] && rmdir "$_ed" 2>/dev/null || true
+    done
+    rmdir "$EXTRA_MNT_BASE" 2>/dev/null || true
+  fi
+  if mountpoint -q "$MNT2" 2>/dev/null; then
+    umount "$MNT2" 2>/dev/null || umount -l "$MNT2" 2>/dev/null || true
+  fi
+}
+
+# Build a zero-write, kernel read-only Multi-Drive Hub directly inside $CH_MNT2 so
+# Pioneer rbp (hardcoded to 2 UI slots) can browse & play 3+ drives simultaneously
+# (SATA + SD + multiple USBs + rear USBs) via USB2 -> FOLDERS.
+apply_hub2_mount() {
+  _devs="$1"
+  if track_open_on_mount "$EXTRA_MNT_BASE" "$CH_MNT2" || track_open_on_mount "$MNT2" "$CH_MNT2"; then
+    return 2
+  fi
+  stop_eng2rb_for_slot 2
+  notify_slot 2 "umount $MNT2" >/dev/null 2>&1 || true
+  sleep 0.15
+  cleanup_hub2_mounts
+  cleanup_shadow_slot 2
+
+  mkdir -p "$MNT2" "$CH_MNT2" "$EXTRA_MNT_BASE"
+  # Small tmpfs root solely for holding read-only subfolder mountpoints
+  if ! mount -t tmpfs -o size=1m,mode=0755 tmpfs "$CH_MNT2" 2>/dev/null; then
+    log "hub2: failed to mount tmpfs at $CH_MNT2"
+    return 1
+  fi
+  # Marker tmpfs on $MNT2 so mountpoint checks succeed consistently
+  mount -t tmpfs -o size=1m,mode=0555,ro tmpfs "$MNT2" 2>/dev/null || true
+
+  _mounted_cnt=0
+  _mounted_list=""
+  for _d in $_devs; do
+    _part=$(find_partition "$_d") || { log "hub2: no usable partition on $_d"; continue; }
+    _ext="$EXTRA_MNT_BASE/$_d"
+    mkdir -p "$_ext"
+    if ! mount_part_with_fallback "$_part" "$_ext"; then
+      rmdir "$_ext" 2>/dev/null || true
+      continue
+    fi
+    _lbl=$(drive_hub_label "$_d" "$_part")
+    mkdir -p "$CH_MNT2/$_lbl"
+    if bind_ro "$_ext" "$CH_MNT2/$_lbl"; then
+      enforce_ro_bind "$CH_MNT2/$_lbl" "hub2-$_d" || true
+      _mounted_cnt=$((_mounted_cnt + 1))
+      _mounted_list="$_mounted_list $_d($_lbl)"
+    else
+      umount "$_ext" 2>/dev/null || umount -l "$_ext" 2>/dev/null || true
+      rmdir "$_ext" 2>/dev/null || true
+    fi
+  done
+
+  # Lock the hub root itself read-only so rbp cannot write anything into it
+  mount -o remount,ro "$CH_MNT2" 2>/dev/null || true
+
+  if [ "$_mounted_cnt" -eq 0 ]; then
+    cleanup_hub2_mounts
+    log "hub2: no extra drives could be mounted"
+    return 1
+  fi
+  log "hub2: mounted $_mounted_cnt read-only drives in USB2 hub:$_mounted_list"
+  notify_slot 2 "mount $MNT2" >/dev/null 2>&1 || return 2
+  return 0
+}
+
 detach_finish_slot() {
   slot=$1
   mnt=$(slot_mnt "$slot")
   ch_mnt=$(slot_ch_mnt "$slot")
   stop_eng2rb_for_slot "$slot"
+  if [ "$slot" = "2" ] && [ -d "$EXTRA_MNT_BASE" ]; then
+    cleanup_hub2_mounts
+  fi
   unmount_tree_under "$ch_mnt"
   if mountpoint -q "$ch_mnt" 2>/dev/null; then
     umount "$ch_mnt" 2>/dev/null || umount -l "$ch_mnt" 2>/dev/null || true
@@ -1019,6 +1146,23 @@ detach_both_slots() {
   detach_finish_slot 2
 }
 
+build_all_drives_csv() {
+  _src="${1:-}"
+  [ -n "$_src" ] || _src=$(list_storage_devs | tr '\n' ' ')
+  _out=""
+  for _d in $_src; do
+    [ -n "$_d" ] || continue
+    _k="usb"
+    if is_internal_drive "$_d"; then
+      _k="int"
+    elif is_sd_card "$_d"; then
+      _k="sd"
+    fi
+    _out="${_out:+$_out,}$_d:$_k"
+  done
+  echo "$_out"
+}
+
 write_state() {
   s1=$1; n1=$2; s2=$3; n2=$4; ej_cnt=$5; ejecting=$6
   rb1=0; rb2=0; i1=0; i2=0; sd1=0; sd2=0; rem=0
@@ -1035,6 +1179,7 @@ write_state() {
   mounted=0
   [ -n "$s1" ] && mounted=$((mounted + 1))
   [ -n "$s2" ] && mounted=$((mounted + 1))
+  drives_csv=$(build_all_drives_csv "${all_devs:-}")
   tmp="$STATE_FILE.tmp.$$"
   cat > "$tmp" <<EOF
 slot1=$s1
@@ -1047,6 +1192,11 @@ slot2_notified=$n2
 slot2_rb=$rb2
 slot2_internal=$i2
 slot2_is_sd=$sd2
+hub2_active=${hub2_active:-0}
+hub2_devs=${hub2_devs:-}
+swap_pin_dev=${swap_pin_dev:-}
+swap_pin_slot=${swap_pin_slot:-0}
+all_drives=$drives_csv
 mounted=$mounted
 removable_mounted=$rem
 ejected=$ej_cnt
@@ -1056,9 +1206,11 @@ EOF
 }
 
 run() {
-  log "=== usb-watch run: mode=$WATCH_MODE chroot=$CHROOT timeout_mode=$TIMEOUT_MODE poll=${POLL}s eng2rb=${ENG2RB_BIN:-none} auto_analyze=$DUALBOOTDENONENGINE_AUTO_ANALYZE ==="
-  cur1=""; notif1=0; fail1_ts=""; fail1_cnt=0; pend_ref1=0; pend_log1=0; need_eng1=0
-  cur2=""; notif2=0; fail2_ts=""; fail2_cnt=0; pend_ref2=0; pend_log2=0; need_eng2=0
+  log "=== usb-watch run: mode=$WATCH_MODE chroot=$CHROOT timeout_mode=$TIMEOUT_MODE poll=${POLL}s eng2rb=${ENG2RB_BIN:-none} auto_analyze=$DUALBOOTDENONENGINE_AUTO_ANALYZE ro_protect=1 ==="
+  cur1=""; notif1=0; fail1_ts=""; fail1_cnt=0; pend_ref1=0; pend_log1=0; need_eng1=0; retry_eng1_at=0
+  cur2=""; notif2=0; fail2_ts=""; fail2_cnt=0; pend_ref2=0; pend_log2=0; need_eng2=0; retry_eng2_at=0
+  hub2_active=0; hub2_devs=""; hub2_log_wait=0
+  swap_pin_dev=""; swap_pin_slot=0
   last_state_sig=""
   last_devs=""
   last_rbp=$(rbp_pid)
@@ -1084,12 +1236,12 @@ run() {
     fi
     rbp=$(rbp_pid)
 
-    # Handle physical Media Eject / CLI eject requests
+    # Handle physical Media Eject / HUD Drive Switcher / CLI requests
     if [ -f "$EJECT_REQ" ]; then
-      req=$(tr -d '\r\n ' < "$EJECT_REQ" 2>/dev/null)
+      req=$(tr -d '\r\n' < "$EJECT_REQ" 2>/dev/null | awk '{$1=$1; print}')
       rm -f "$EJECT_REQ" 2>/dev/null || true
       [ -n "$req" ] || req="toggle"
-      log "eject request received: '$req' (cur1='$cur1' cur2='$cur2')"
+      log "eject request received: '$req' (cur1='$cur1' cur2='$cur2' hub2=$hub2_active pin='$swap_pin_dev')"
       write_state "$cur1" "$notif1" "$cur2" "$notif2" 0 1
       last_state_sig=""
 
@@ -1099,15 +1251,30 @@ run() {
             if is_internal_drive "$cur1"; then
               log "eject[usb1]: REFUSED eject of internal drive $cur1"
             else
+              [ "$swap_pin_dev" = "$cur1" ] && { swap_pin_dev=""; swap_pin_slot=0; }
               detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0; pend_ref1=0
             fi
           fi
           ;;
         2)
-          if [ -n "$cur2" ]; then
+          if [ "$hub2_active" -eq 1 ]; then
+            _rem_ej=0
+            for _hd in $hub2_devs; do
+              if ! is_internal_drive "$_hd"; then
+                mark_ejected "$_hd"; _rem_ej=1
+              else
+                log "eject[usb2-hub]: REFUSED eject of internal drive $_hd"
+              fi
+            done
+            if [ "$_rem_ej" -eq 1 ]; then
+              detach_slot 2; cur2=""; notif2=0; pend_ref2=0; need_eng2=0; hub2_active=0; hub2_devs=""
+              log "eject[usb2-hub]: safely unmounted removable hub drives"
+            fi
+          elif [ -n "$cur2" ]; then
             if is_internal_drive "$cur2"; then
               log "eject[usb2]: REFUSED eject of internal drive $cur2"
             else
+              [ "$swap_pin_dev" = "$cur2" ] && { swap_pin_dev=""; swap_pin_slot=0; }
               detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0; pend_ref2=0
             fi
           fi
@@ -1118,34 +1285,131 @@ run() {
             detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0; pend_ref1=0; sd_ej=1
             log "eject[sd]: safely unmounted SD card from usb1"
           fi
-          if [ -n "$cur2" ] && is_sd_card "$cur2"; then
+          if [ "$hub2_active" -eq 1 ]; then
+            for _hd in $hub2_devs; do
+              if is_sd_card "$_hd"; then
+                mark_ejected "$_hd"; sd_ej=1
+                log "eject[sd]: marked SD card $_hd ejected from usb2 hub"
+              fi
+            done
+          elif [ -n "$cur2" ] && is_sd_card "$cur2"; then
             detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0; pend_ref2=0; sd_ej=1
             log "eject[sd]: safely unmounted SD card from usb2"
           fi
           [ "$sd_ej" -eq 0 ] && log "eject[sd]: no mounted SD card found"
           ;;
         force-1)
-          if [ -n "$cur1" ]; then detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0; fi
+          if [ -n "$cur1" ]; then
+            [ "$swap_pin_dev" = "$cur1" ] && { swap_pin_dev=""; swap_pin_slot=0; }
+            detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0
+          fi
           ;;
         force-2)
-          if [ -n "$cur2" ]; then detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0; fi
+          if [ -n "$cur2" ] || [ "$hub2_active" -eq 1 ]; then
+            [ "$swap_pin_dev" = "$cur2" ] && { swap_pin_dev=""; swap_pin_slot=0; }
+            for _hd in $hub2_devs; do mark_ejected "$_hd"; done
+            [ -n "$cur2" ] && mark_ejected "$cur2"
+            detach_slot 2; cur2=""; notif2=0; hub2_active=0; hub2_devs=""
+          fi
           ;;
         force-all)
-          if [ -n "$cur1" ] && [ -n "$cur2" ]; then
-            detach_both_slots; mark_ejected "$cur1"; mark_ejected "$cur2"; cur1=""; notif1=0; cur2=""; notif2=0
+          swap_pin_dev=""; swap_pin_slot=0
+          if [ -n "$cur1" ] && { [ -n "$cur2" ] || [ "$hub2_active" -eq 1 ]; }; then
+            for _hd in $hub2_devs; do mark_ejected "$_hd"; done
+            detach_both_slots; mark_ejected "$cur1"; [ -n "$cur2" ] && mark_ejected "$cur2"
+            cur1=""; notif1=0; cur2=""; notif2=0; hub2_active=0; hub2_devs=""
           elif [ -n "$cur1" ]; then
             detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0
-          elif [ -n "$cur2" ]; then
-            detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0
+          elif [ -n "$cur2" ] || [ "$hub2_active" -eq 1 ]; then
+            for _hd in $hub2_devs; do mark_ejected "$_hd"; done
+            detach_slot 2; [ -n "$cur2" ] && mark_ejected "$cur2"
+            cur2=""; notif2=0; hub2_active=0; hub2_devs=""
           fi
           ;;
         remount)
           : > "$EJECTED_FILE" 2>/dev/null || true
+          swap_pin_dev=""; swap_pin_slot=0
           fail1_ts=""; fail2_ts=""
+          ;;
+        hub)
+          swap_pin_dev=""; swap_pin_slot=0
+          log "hub2: returned to automatic multi-drive hub mode"
+          ;;
+        swap\ *|swap:*)
+          sw_dev=$(printf '%s' "$req" | sed -n 's/^swap[ :]//p' | tr -cd 'A-Za-z0-9_-')
+          case " $all_devs " in
+            *" $sw_dev "*)
+              if [ -z "$sw_dev" ]; then
+                log "swap: empty target device"
+              elif [ "$cur1" = "$sw_dev" ]; then
+                log "swap: $sw_dev already active with full playlists on usb1"
+              elif [ "$hub2_active" -eq 0 ] && [ "$cur2" = "$sw_dev" ]; then
+                log "swap: $sw_dev already active with full playlists on usb2"
+              else
+                target_slot=2
+                if [ "$hub2_active" -eq 0 ] && [ -n "$cur2" ] && is_internal_drive "$cur2" && [ -n "$cur1" ] && ! is_internal_drive "$cur1"; then
+                  target_slot=1
+                fi
+                if [ "$target_slot" = "2" ]; then
+                  if track_open_on_mount "$EXTRA_MNT_BASE" "$CH_MNT2" || track_open_on_mount "$MNT2" "$CH_MNT2"; then
+                    log "swap: REFUSED swapping usb2 to $sw_dev — audio track currently playing on usb2"
+                  else
+                    clear_ejected "$sw_dev"
+                    detach_slot 2
+                    hub2_active=0; hub2_devs=""; cur2=""; notif2=0; pend_ref2=0; need_eng2=0; fail2_ts=""
+                    log "swap[usb2]: promoting $sw_dev to full-playlist slot 2"
+                    attach_slot 2 "$sw_dev"
+                    src=$?
+                    if [ $src -eq 0 ] || [ $src -eq 2 ]; then
+                      cur2="$sw_dev"
+                      [ $src -eq 0 ] && notif2=1 || notif2=0
+                      swap_pin_dev="$sw_dev"; swap_pin_slot=2
+                      if has_engine_mdb "$MNT2" && ! shadow_pdb_ready 2; then
+                        need_eng2=1
+                      else
+                        need_eng2=2
+                      fi
+                      log "swap[usb2]: pinned $sw_dev with full playlists (usb1='$cur1' untouched)"
+                    else
+                      log "swap[usb2]: FAILED to attach $sw_dev (rc=$src)"
+                    fi
+                  fi
+                else
+                  if track_open_on_mount "$MNT1" "$CH_MNT1"; then
+                    log "swap: REFUSED swapping usb1 to $sw_dev — audio track currently playing on usb1"
+                  else
+                    clear_ejected "$sw_dev"
+                    detach_slot 1
+                    cur1=""; notif1=0; pend_ref1=0; need_eng1=0; fail1_ts=""
+                    log "swap[usb1]: promoting $sw_dev to full-playlist slot 1"
+                    attach_slot 1 "$sw_dev"
+                    src=$?
+                    if [ $src -eq 0 ] || [ $src -eq 2 ]; then
+                      cur1="$sw_dev"
+                      [ $src -eq 0 ] && notif1=1 || notif1=0
+                      swap_pin_dev="$sw_dev"; swap_pin_slot=1
+                      if has_engine_mdb "$MNT1" && ! shadow_pdb_ready 1; then
+                        need_eng1=1
+                      else
+                        need_eng1=2
+                      fi
+                      log "swap[usb1]: pinned $sw_dev with full playlists"
+                    else
+                      log "swap[usb1]: FAILED to attach $sw_dev (rc=$src)"
+                    fi
+                  fi
+                fi
+              fi
+              ;;
+            *)
+              log "swap: device '$sw_dev' not currently connected"
+              ;;
+          esac
           ;;
         cycle)
           # Rotate waiting 3rd+ drive (e.g. SD card) into a removable slot (never internal!)
-          if [ -n "$cur2" ] && ! is_internal_drive "$cur2"; then
+          swap_pin_dev=""; swap_pin_slot=0
+          if [ -n "$cur2" ] && ! is_internal_drive "$cur2" && [ "$hub2_active" -eq 0 ]; then
             detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0
           elif [ -n "$cur1" ] && ! is_internal_drive "$cur1"; then
             detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0
@@ -1156,22 +1420,40 @@ run() {
         eject_removable|all|toggle|*)
           e1=0; e2=0
           [ -n "$cur1" ] && ! is_internal_drive "$cur1" && e1=1
-          [ -n "$cur2" ] && ! is_internal_drive "$cur2" && e2=1
+          if [ "$hub2_active" -eq 1 ]; then
+            for _hd in $hub2_devs; do
+              ! is_internal_drive "$_hd" && e2=1
+            done
+          elif [ -n "$cur2" ] && ! is_internal_drive "$cur2"; then
+            e2=1
+          fi
           [ -n "$cur1" ] && [ "$e1" -eq 0 ] && log "eject[usb1]: REFUSED eject of internal drive $cur1"
-          [ -n "$cur2" ] && [ "$e2" -eq 0 ] && log "eject[usb2]: REFUSED eject of internal drive $cur2"
+          [ -n "$cur2" ] && [ "$hub2_active" -eq 0 ] && [ "$e2" -eq 0 ] && log "eject[usb2]: REFUSED eject of internal drive $cur2"
           if [ "$e1" -eq 1 ] && [ "$e2" -eq 1 ]; then
+            swap_pin_dev=""; swap_pin_slot=0
+            for _hd in $hub2_devs; do ! is_internal_drive "$_hd" && mark_ejected "$_hd"; done
             detach_both_slots
-            mark_ejected "$cur1"; mark_ejected "$cur2"
-            cur1=""; notif1=0; cur2=""; notif2=0
+            mark_ejected "$cur1"; [ -n "$cur2" ] && [ "$hub2_active" -eq 0 ] && mark_ejected "$cur2"
+            cur1=""; notif1=0; cur2=""; notif2=0; hub2_active=0; hub2_devs=""
             log "eject: all removable drives safely unmounted (batched)"
           elif [ "$e1" -eq 1 ]; then
+            [ "$swap_pin_dev" = "$cur1" ] && { swap_pin_dev=""; swap_pin_slot=0; }
             detach_slot 1; mark_ejected "$cur1"; cur1=""; notif1=0
             log "eject: usb1 removable drive safely unmounted"
           elif [ "$e2" -eq 1 ]; then
-            detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0
-            log "eject: usb2 removable drive safely unmounted"
-          elif [ -z "$cur1" ] && [ -z "$cur2" ] && [ "$req" != "all" ]; then
+            if [ "$hub2_active" -eq 1 ]; then
+              for _hd in $hub2_devs; do ! is_internal_drive "$_hd" && mark_ejected "$_hd"; done
+              hub2_active=0; hub2_devs=""
+              detach_slot 2; cur2=""; notif2=0; need_eng2=0
+              log "eject: usb2 hub removable drives safely unmounted"
+            else
+              [ "$swap_pin_dev" = "$cur2" ] && { swap_pin_dev=""; swap_pin_slot=0; }
+              detach_slot 2; mark_ejected "$cur2"; cur2=""; notif2=0
+              log "eject: usb2 removable drive safely unmounted"
+            fi
+          elif [ -z "$cur1" ] && [ -z "$cur2" ] && [ "$hub2_active" -eq 0 ] && [ "$req" != "all" ]; then
             : > "$EJECTED_FILE" 2>/dev/null || true
+            swap_pin_dev=""; swap_pin_slot=0
             fail1_ts=""; fail2_ts=""
             log "eject: remount enabled for connected drives"
           fi
@@ -1183,13 +1465,25 @@ run() {
     if [ -n "$cur1" ]; then
       case " $all_devs " in
         *" $cur1 "*) : ;;
-        *) log "usb1: $cur1 unplugged"; detach_slot 1; cur1=""; notif1=0; pend_ref1=0; need_eng1=0 ;;
+        *)
+          [ "$swap_pin_dev" = "$cur1" ] && { swap_pin_dev=""; swap_pin_slot=0; }
+          log "usb1: $cur1 unplugged"; detach_slot 1; cur1=""; notif1=0; pend_ref1=0; need_eng1=0
+          ;;
       esac
     fi
-    if [ -n "$cur2" ]; then
+    if [ "$hub2_active" -eq 0 ] && [ -n "$cur2" ]; then
       case " $all_devs " in
         *" $cur2 "*) : ;;
-        *) log "usb2: $cur2 unplugged"; detach_slot 2; cur2=""; notif2=0; pend_ref2=0; need_eng2=0 ;;
+        *)
+          [ "$swap_pin_dev" = "$cur2" ] && { swap_pin_dev=""; swap_pin_slot=0; }
+          log "usb2: $cur2 unplugged"; detach_slot 2; cur2=""; notif2=0; pend_ref2=0; need_eng2=0
+          ;;
+      esac
+    fi
+    if [ -n "$swap_pin_dev" ]; then
+      case " $all_devs " in
+        *" $swap_pin_dev "*) : ;;
+        *) swap_pin_dev=""; swap_pin_slot=0 ;;
       esac
     fi
 
@@ -1197,92 +1491,137 @@ run() {
     if [ -n "$rbp" ] && [ "$rbp" != "$last_rbp" ]; then
       sleep 1
       if [ -n "$cur1" ]; then notif1=0; pend_ref1=0; fi
-      if [ -n "$cur2" ]; then notif2=0; pend_ref2=0; fi
+      if [ -n "$cur2" ] || [ "$hub2_active" -eq 1 ]; then notif2=0; pend_ref2=0; fi
       log "rbp restarted ($last_rbp -> $rbp), scheduling re-notify"
     fi
 
-    # Only scan candidate drives when at least one slot is empty
-    if [ -z "$cur1" ] || [ -z "$cur2" ]; then
-      rb_cands=""
-      other_cands=""
-      for d in $all_devs; do
-        [ "$d" = "$cur1" ] && continue
-        [ "$d" = "$cur2" ] && continue
-        is_ejected "$d" && continue
-        if has_rekordbox_hint "$d"; then
-          rb_cands="$rb_cands $d"
+    # Build prioritized candidate list: Rekordbox -> Internal SATA -> removable USB/SD
+    rb_cands=""; int_cands=""; other_cands=""
+    extra_cands=""; extra_cnt=0
+    for d in $all_devs; do
+      is_ejected "$d" && continue
+      if [ "$d" != "$cur1" ]; then
+        extra_cands="${extra_cands:+$extra_cands }$d"
+        extra_cnt=$((extra_cnt + 1))
+      fi
+      [ "$d" = "$cur1" ] && continue
+      [ "$hub2_active" -eq 0 ] && [ "$d" = "$cur2" ] && continue
+      if has_rekordbox_hint "$d"; then
+        rb_cands="$rb_cands $d"
+      elif is_internal_drive "$d"; then
+        int_cands="$int_cands $d"
+      else
+        other_cands="$other_cands $d"
+      fi
+    done
+    cands="$rb_cands $int_cands $other_cands"
+
+    # Fill empty slot 1 (gets native/shadow playlists!)
+    if [ -z "$cur1" ]; then
+      for d in $cands; do
+        [ "$hub2_active" -eq 0 ] && [ "$d" = "$cur2" ] && continue
+        [ "$d" = "$fail1_ts" ] && continue
+        log "attach[usb1]: trying $d (mode=$WATCH_MODE)"
+        attach_slot 1 "$d"
+        rc=$?
+        if [ $rc -eq 0 ]; then
+          cur1="$d"; notif1=1; fail1_ts=""; pend_ref1=0
+          if has_engine_mdb "$MNT1" && ! shadow_pdb_ready 1; then
+            need_eng1=1
+          else
+            need_eng1=2
+          fi
+          break
+        elif [ $rc -eq 2 ]; then
+          cur1="$d"; notif1=0; fail1_ts=""; pend_ref1=0
+          if has_engine_mdb "$MNT1" && ! shadow_pdb_ready 1; then
+            need_eng1=1
+          else
+            need_eng1=2
+          fi
+          break
         else
-          other_cands="$other_cands $d"
+          fail1_ts="$d"
         fi
       done
-      cands="$rb_cands $other_cands"
+    fi
 
-      # Fill empty slot 1
-      if [ -z "$cur1" ]; then
-        for d in $cands; do
-          [ "$d" = "$cur2" ] && continue
-          [ "$d" = "$fail1_ts" ] && continue
-          log "attach[usb1]: trying $d (mode=$WATCH_MODE)"
-          attach_slot 1 "$d"
-          rc=$?
-          if [ $rc -eq 0 ]; then
-            cur1="$d"; notif1=1; fail1_ts=""; pend_ref1=0
-            if has_engine_mdb "$MNT1" && ! shadow_pdb_ready 1; then
-              need_eng1=1
-            else
-              need_eng1=2
-            fi
-            break
-          elif [ $rc -eq 2 ]; then
-            cur1="$d"; notif1=0; fail1_ts=""; pend_ref1=0
-            if has_engine_mdb "$MNT1" && ! shadow_pdb_ready 1; then
-              need_eng1=1
-            else
-              need_eng1=2
-            fi
-            break
-          else
-            fail1_ts="$d"
-          fi
-        done
-      fi
+    # Recompute extra drives (everything connected & non-ejected except cur1)
+    if [ -n "$cur1" ]; then
+      extra_cands=""; extra_cnt=0
+      for d in $all_devs; do
+        is_ejected "$d" && continue
+        [ "$d" = "$cur1" ] && continue
+        extra_cands="${extra_cands:+$extra_cands }$d"
+        extra_cnt=$((extra_cnt + 1))
+      done
+    fi
 
-      # Fill empty slot 2
-      if [ -z "$cur2" ]; then
-        for d in $cands; do
-          [ "$d" = "$cur1" ] && continue
-          [ "$d" = "$fail2_ts" ] && continue
-          log "attach[usb2]: trying $d (mode=$WATCH_MODE)"
-          attach_slot 2 "$d"
-          rc=$?
-          if [ $rc -eq 0 ]; then
-            cur2="$d"; notif2=1; fail2_ts=""; pend_ref2=0
-            if has_engine_mdb "$MNT2" && ! shadow_pdb_ready 2; then
-              need_eng2=1
-            else
-              need_eng2=2
-            fi
-            break
-          elif [ $rc -eq 2 ]; then
-            cur2="$d"; notif2=0; fail2_ts=""; pend_ref2=0
-            if has_engine_mdb "$MNT2" && ! shadow_pdb_ready 2; then
-              need_eng2=1
-            else
-              need_eng2=2
-            fi
-            break
-          else
-            fail2_ts="$d"
+    # Multi-Drive Hub mode on usb2 when 3+ drives are connected simultaneously (cur1 + >=2 extras)
+    # Skipped when the user explicitly pinned a drive via the on-screen Drive Switcher (`swap <dev>`).
+    if [ -z "$swap_pin_dev" ] && [ -n "$cur1" ] && [ "$extra_cnt" -ge 2 ]; then
+      if [ "$hub2_active" -eq 0 ] || [ "$extra_cands" != "$hub2_devs" ]; then
+        log "hub2: syncing read-only multi-drive hub (drives='$extra_cands')"
+        apply_hub2_mount "$extra_cands"
+        hrc=$?
+        if [ $hrc -eq 0 ]; then
+          hub2_active=1; hub2_devs="$extra_cands"; cur2="hub2"; notif2=1; need_eng2=0; pend_ref2=0; hub2_log_wait=0
+          last_state_sig=""
+        elif [ $hrc -eq 2 ]; then
+          if [ "$hub2_log_wait" -eq 0 ]; then
+            log "hub2: refresh deferred — audio track currently playing from usb2"
+            hub2_log_wait=1
           fi
-        done
+        else
+          # Stay safe: avoid tight retry spam
+          hub2_devs="$extra_cands"
+        fi
       fi
+    elif [ "$hub2_active" -eq 1 ] && [ "$extra_cnt" -lt 2 ]; then
+      # Demote back to normal 1:1 usb2 mode so the remaining single drive gets full playlists!
+      if ! track_open_on_mount "$EXTRA_MNT_BASE" "$CH_MNT2" && ! track_open_on_mount "$MNT2" "$CH_MNT2"; then
+        log "hub2: <=1 extra drive remaining — switching usb2 back to direct playlist mode"
+        detach_slot 2
+        hub2_active=0; hub2_devs=""; cur2=""; notif2=0; need_eng2=0; pend_ref2=0; hub2_log_wait=0
+        last_state_sig=""
+      fi
+    fi
+
+    # Normal 1:1 slot 2 fill when <= 2 drives connected
+    if [ "$hub2_active" -eq 0 ] && [ -z "$cur2" ] && [ "$extra_cnt" -le 1 ]; then
+      for d in $extra_cands; do
+        [ "$d" = "$cur1" ] && continue
+        [ "$d" = "$fail2_ts" ] && continue
+        log "attach[usb2]: trying $d (mode=$WATCH_MODE)"
+        attach_slot 2 "$d"
+        rc=$?
+        if [ $rc -eq 0 ]; then
+          cur2="$d"; notif2=1; fail2_ts=""; pend_ref2=0
+          if has_engine_mdb "$MNT2" && ! shadow_pdb_ready 2; then
+            need_eng2=1
+          else
+            need_eng2=2
+          fi
+          break
+        elif [ $rc -eq 2 ]; then
+          cur2="$d"; notif2=0; fail2_ts=""; pend_ref2=0
+          if has_engine_mdb "$MNT2" && ! shadow_pdb_ready 2; then
+            need_eng2=1
+          else
+            need_eng2=2
+          fi
+          break
+        else
+          fail2_ts="$d"
+        fi
+      done
     fi
 
     # Retry pending FIFO notifications when rbp becomes ready
     if [ -n "$cur1" ] && [ "$notif1" -eq 0 ] && [ -n "$rbp" ]; then
       notify_slot 1 "mount $MNT1" && notif1=1
     fi
-    if [ -n "$cur2" ] && [ "$notif2" -eq 0 ] && [ -n "$rbp" ]; then
+    if { [ -n "$cur2" ] || [ "$hub2_active" -eq 1 ]; } && [ "$notif2" -eq 0 ] && [ -n "$rbp" ]; then
       notify_slot 2 "mount $MNT2" && notif2=1
     fi
 
@@ -1296,8 +1635,9 @@ run() {
         pend_ref1=1; pend_log1=0
         [ "$ep1" = "1" ] && need_eng1=2
       elif [ "$erc1" = "3" ] && [ -n "$cur1" ]; then
-        log "eng2rb[usb1]: deferred by lock contention — re-queued phase=$ep1"
+        log "eng2rb[usb1]: deferred by lock contention — retrying phase=$ep1 in 6s"
         need_eng1=$ep1
+        retry_eng1_at=$(( $(date +%s) + 6 ))
       else
         if [ "$erc1" = "1" ]; then
           log "eng2rb[usb1]: exited with error rc=1 (USB kept playable)"
@@ -1325,8 +1665,9 @@ run() {
         pend_ref2=1; pend_log2=0
         [ "$ep2" = "1" ] && need_eng2=2
       elif [ "$erc2" = "3" ] && [ -n "$cur2" ]; then
-        log "eng2rb[usb2]: deferred by lock contention — re-queued phase=$ep2"
+        log "eng2rb[usb2]: deferred by lock contention — retrying phase=$ep2 in 6s"
         need_eng2=$ep2
+        retry_eng2_at=$(( $(date +%s) + 6 ))
       else
         if [ "$erc2" = "1" ]; then
           log "eng2rb[usb2]: exited with error rc=1 (USB kept playable)"
@@ -1348,20 +1689,21 @@ run() {
     # Serialized eng2rb scheduler: NEVER launch both slots simultaneously (prevents lock drop).
     # Prioritize phase 1 (--fast-playlists) over phase 2 (full waveform decode).
     if ! eng2rb_any_running; then
-      if [ "$need_eng1" -eq 1 ] && [ -n "$cur1" ]; then
-        need_eng1=0; start_eng2rb_phase 1 1
-      elif [ "$need_eng2" -eq 1 ] && [ -n "$cur2" ]; then
-        need_eng2=0; start_eng2rb_phase 2 1
-      elif [ "$need_eng1" -eq 2 ] && [ -n "$cur1" ]; then
-        need_eng1=0; start_eng2rb_phase 1 2
-      elif [ "$need_eng2" -eq 2 ] && [ -n "$cur2" ]; then
-        need_eng2=0; start_eng2rb_phase 2 2
+      now_s=$(date +%s)
+      if [ "$need_eng1" -eq 1 ] && [ -n "$cur1" ] && [ "$now_s" -ge "$retry_eng1_at" ]; then
+        need_eng1=0; retry_eng1_at=0; start_eng2rb_phase 1 1
+      elif [ "$hub2_active" -eq 0 ] && [ "$need_eng2" -eq 1 ] && [ -n "$cur2" ] && [ "$now_s" -ge "$retry_eng2_at" ]; then
+        need_eng2=0; retry_eng2_at=0; start_eng2rb_phase 2 1
+      elif [ "$need_eng1" -eq 2 ] && [ -n "$cur1" ] && [ "$now_s" -ge "$retry_eng1_at" ]; then
+        need_eng1=0; retry_eng1_at=0; start_eng2rb_phase 1 2
+      elif [ "$hub2_active" -eq 0 ] && [ "$need_eng2" -eq 2 ] && [ -n "$cur2" ] && [ "$now_s" -ge "$retry_eng2_at" ]; then
+        need_eng2=0; retry_eng2_at=0; start_eng2rb_phase 2 2
       fi
     fi
 
     ej_cnt=$(grep -c '.' "$EJECTED_FILE" 2>/dev/null || true)
     [ -n "$ej_cnt" ] || ej_cnt=0
-    state_sig="${cur1}|${notif1}|${cur2}|${notif2}|${ej_cnt}"
+    state_sig="${cur1}|${notif1}|${cur2}|${notif2}|${hub2_active}|${hub2_devs}|${swap_pin_dev}|${all_devs}|${ej_cnt}"
     if [ "$state_sig" != "$last_state_sig" ]; then
       write_state "$cur1" "$notif1" "$cur2" "$notif2" "$ej_cnt" 0
       last_state_sig="$state_sig"
@@ -1419,6 +1761,8 @@ case "${1:-}" in
   eject)       echo "${2:-eject_removable}" > "$EJECT_REQ"; echo "eject requested (${2:-eject_removable})" ;;
   eject-force) echo "force-${2:-all}" > "$EJECT_REQ"; echo "force eject requested (${2:-all})" ;;
   remount)     echo "remount" > "$EJECT_REQ"; echo "remount requested" ;;
+  hub)         echo "hub" > "$EJECT_REQ"; echo "hub mode requested" ;;
+  swap)        [ -n "${2:-}" ] || { echo "usage: $0 swap <dev>"; exit 1; }; echo "swap $2" > "$EJECT_REQ"; echo "swap requested ($2)" ;;
   cycle)       echo "cycle" > "$EJECT_REQ"; echo "cycle requested" ;;
-  *) echo "usage: $0 start|stop|status|eject [1|2|sd|all]|eject-force [1|2|all]|remount|cycle"; exit 1 ;;
+  *) echo "usage: $0 start|stop|status|eject [1|2|sd|all]|eject-force [1|2|all]|remount|hub|swap <dev>|cycle"; exit 1 ;;
 esac

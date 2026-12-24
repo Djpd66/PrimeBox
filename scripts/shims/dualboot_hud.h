@@ -57,14 +57,17 @@
 #define DB_HUD_BTN_REKORDBOX    9
 #define DB_HUD_BTN_MIC          10
 
-#define DB_HUD_MAX_BTNS         10
+#define DB_HUD_BTN_DRV0         11
+#define DB_HUD_MAX_DRIVES       6
+
+#define DB_HUD_MAX_BTNS         (DB_HUD_BTN_DRV0 + DB_HUD_MAX_DRIVES - 1)
 #define DB_HUD_ARM_MS           4000ULL
 #define DB_HUD_FLASH_MS         1500ULL
 
-/* Pre-rendered in-RAM ARGB overlay dimensions (covers full 3-row expanded drawer,
+/* Pre-rendered in-RAM ARGB overlay dimensions (covers full 4-row expanded drawer,
  * including XDJ-XZ 800x480 scaled 1.6x to 1280x768 on Prime 4). */
 #define DB_HUD_OVL_MAX_W        540
-#define DB_HUD_OVL_MAX_H        152
+#define DB_HUD_OVL_MAX_H        200
 
 typedef struct {
     int enabled;
@@ -75,6 +78,14 @@ typedef struct {
     int slot2_mounted;
     int slot2_internal;
     int slot2_is_sd;
+    int hub2_active;
+    char slot1_dev[24];
+    char slot2_dev[24];
+    int ndrives;
+    char drv_dev[DB_HUD_MAX_DRIVES][24];
+    char drv_lbl[DB_HUD_MAX_DRIVES][8];
+    int drv_kind[DB_HUD_MAX_DRIVES]; /* 0=usb, 1=sd, 2=int */
+    int drv_slot[DB_HUD_MAX_DRIVES]; /* 0=hub/waiting, 1=usb1, 2=usb2 */
     int ejecting;
     int drawer_open;      /* 1 = show expanded XDJ section row (SRC/INFO/TAG/LNK/RB/MIC) */
     int armed_slot;       /* 0, 1, or 2 — 2-tap confirm pending */
@@ -158,16 +169,6 @@ static int db_hud_kv_int(const char *buf, const char *key, int def_val)
     return db_hud_atoi(p + strlen(key));
 }
 
-static int db_hud_kv_nonempty(const char *buf, const char *key)
-{
-    const char *p = strstr(buf, key);
-    if (!p) return 0;
-    if (p != buf && p[-1] != '\n') return 0;
-    p += strlen(key);
-    while (*p == ' ' || *p == '\t') p++;
-    return (*p != '\0' && *p != '\n' && *p != '\r');
-}
-
 static unsigned long long db_hud_kv_ull(const char *buf, const char *key)
 {
     const char *p = strstr(buf, key);
@@ -195,25 +196,109 @@ static void db_hud_load_env(DualBootHudState *st)
     }
 }
 
+static void db_hud_kv_str(const char *buf, const char *key, char *out, size_t cap)
+{
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    const char *p = strstr(buf, key);
+    if (!p) return;
+    if (p != buf && p[-1] != '\n') return;
+    p += strlen(key);
+    while (*p == ' ' || *p == '\t') p++;
+    size_t i = 0;
+    while (*p && *p != '\n' && *p != '\r' && i + 1 < cap) {
+        out[i++] = *p++;
+    }
+    while (i > 0 && (out[i - 1] == ' ' || out[i - 1] == '\t')) i--;
+    out[i] = '\0';
+}
+
+static void db_hud_parse_drives(const char *buf, DualBootHudState *st)
+{
+    char raw[256];
+    st->ndrives = 0;
+    memset(st->drv_dev, 0, sizeof(st->drv_dev));
+    memset(st->drv_lbl, 0, sizeof(st->drv_lbl));
+    memset(st->drv_kind, 0, sizeof(st->drv_kind));
+    memset(st->drv_slot, 0, sizeof(st->drv_slot));
+    db_hud_kv_str(buf, "all_drives=", raw, sizeof(raw));
+    if (!raw[0]) return;
+
+    int n_int = 0, n_sd = 0, n_usb = 0;
+    const char *p = raw;
+    while (*p && st->ndrives < DB_HUD_MAX_DRIVES) {
+        while (*p == ',' || *p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        const char *start = p;
+        while (*p && *p != ',') p++;
+        size_t len = (size_t)(p - start);
+        if (len == 0) continue;
+        char tok[40];
+        if (len >= sizeof(tok)) len = sizeof(tok) - 1;
+        memcpy(tok, start, len);
+        tok[len] = '\0';
+
+        char *colon = strchr(tok, ':');
+        int kind = 0;
+        if (colon) {
+            *colon = '\0';
+            const char *ks = colon + 1;
+            if (strcmp(ks, "int") == 0) kind = 2;
+            else if (strcmp(ks, "sd") == 0) kind = 1;
+            else kind = 0;
+        }
+        if (!tok[0]) continue;
+        int idx = st->ndrives++;
+        snprintf(st->drv_dev[idx], sizeof(st->drv_dev[idx]), "%.23s", tok);
+        st->drv_kind[idx] = kind;
+        if (kind == 2) {
+            n_int++;
+            if (n_int == 1) snprintf(st->drv_lbl[idx], sizeof(st->drv_lbl[idx]), "INT");
+            else snprintf(st->drv_lbl[idx], sizeof(st->drv_lbl[idx]), "INT%d", n_int % 10);
+        } else if (kind == 1) {
+            n_sd++;
+            if (n_sd == 1) snprintf(st->drv_lbl[idx], sizeof(st->drv_lbl[idx]), "SD");
+            else snprintf(st->drv_lbl[idx], sizeof(st->drv_lbl[idx]), "SD%d", n_sd % 10);
+        } else {
+            n_usb++;
+            snprintf(st->drv_lbl[idx], sizeof(st->drv_lbl[idx]), "USB%d", n_usb % 10);
+        }
+        if (st->slot1_dev[0] && strcmp(st->slot1_dev, tok) == 0)
+            st->drv_slot[idx] = 1;
+        else if (!st->hub2_active && st->slot2_dev[0] && strcmp(st->slot2_dev, tok) == 0)
+            st->drv_slot[idx] = 2;
+        else
+            st->drv_slot[idx] = 0;
+    }
+}
+
 static void db_hud_read_usb_state(DualBootHudState *st)
 {
-    char buf[512];
+    char buf[1024];
     int ur = db_hud_read_file(DB_HUD_STATE_USB_PATH, buf, sizeof(buf));
     if (ur > 0) {
-        st->slot1_mounted  = db_hud_kv_nonempty(buf, "slot1=");
+        db_hud_kv_str(buf, "slot1=", st->slot1_dev, sizeof(st->slot1_dev));
+        db_hud_kv_str(buf, "slot2=", st->slot2_dev, sizeof(st->slot2_dev));
+        st->slot1_mounted  = (st->slot1_dev[0] != '\0');
         st->slot1_internal = db_hud_kv_int(buf, "slot1_internal=", 0) ? 1 : 0;
         st->slot1_is_sd    = db_hud_kv_int(buf, "slot1_is_sd=", 0) ? 1 : 0;
-        st->slot2_mounted  = db_hud_kv_nonempty(buf, "slot2=");
+        st->slot2_mounted  = (st->slot2_dev[0] != '\0');
         st->slot2_internal = db_hud_kv_int(buf, "slot2_internal=", 0) ? 1 : 0;
         st->slot2_is_sd    = db_hud_kv_int(buf, "slot2_is_sd=", 0) ? 1 : 0;
+        st->hub2_active    = db_hud_kv_int(buf, "hub2_active=", 0) ? 1 : 0;
         st->ejecting       = db_hud_kv_int(buf, "ejecting=", 0) ? 1 : 0;
+        db_hud_parse_drives(buf, st);
     } else if (ur < 0) {
+        st->slot1_dev[0]   = '\0';
+        st->slot2_dev[0]   = '\0';
         st->slot1_mounted  = 0;
         st->slot1_internal = 0;
         st->slot1_is_sd    = 0;
         st->slot2_mounted  = 0;
         st->slot2_internal = 0;
         st->slot2_is_sd    = 0;
+        st->hub2_active    = 0;
+        st->ndrives        = 0;
         st->ejecting       = 0;
     }
     /* ur == 0 preserves previous USB snapshot across any transient 0-byte read */
@@ -483,10 +568,11 @@ static int db_hud_compute_layout(int log_w, int log_h,
         }
     }
 
+    int next_y = (st->pos == DB_HUD_POS_BOTTOM_RIGHT)
+                 ? (row2_y - row_gap - btn_h)
+                 : (row2_y + btn_h + row_gap);
     if (n3 > 0) {
-        int row3_y = (st->pos == DB_HUD_POS_BOTTOM_RIGHT)
-                     ? (row2_y - row_gap - btn_h)
-                     : (row2_y + btn_h + row_gap);
+        int row3_y = next_y;
         int row3_w = n3 * slot_w + (n3 - 1) * slot_gap;
         int sx;
         if (st->pos == DB_HUD_POS_TOP_LEFT)
@@ -502,6 +588,40 @@ static int db_hud_compute_layout(int log_w, int log_h,
             row3[i].y = row3_y;
             btns[out++] = row3[i];
             sx += row3[i].w + slot_gap;
+        }
+        next_y = (st->pos == DB_HUD_POS_BOTTOM_RIGHT)
+                 ? (row3_y - row_gap - btn_h)
+                 : (row3_y + btn_h + row_gap);
+    }
+
+    /* Expanded Row 4 (only when 3+ drives are connected): on-screen Drive Switcher.
+     * Lets user tap any drive (INT/SD/USB1..N) to swap it straight into a full-playlist slot. */
+    if (st->ndrives >= 3) {
+        int nd = st->ndrives;
+        if (nd > DB_HUD_MAX_DRIVES) nd = DB_HUD_MAX_DRIVES;
+        int drv_w   = compact ? 48 : 64;
+        int drv_gap = compact ? 6  : 8;
+        int row4_w  = nd * drv_w + (nd - 1) * drv_gap;
+        int dx;
+        if (st->pos == DB_HUD_POS_TOP_LEFT)
+            dx = margin;
+        else if (st->pos == DB_HUD_POS_TOP_CENTER)
+            dx = anchor_cx - (row4_w / 2);
+        else
+            dx = log_w - margin - row4_w;
+        if (dx < margin) dx = margin;
+        if (dx + row4_w > log_w - margin) dx = log_w - margin - row4_w;
+        for (int i = 0; i < nd && out < max_btns; i++) {
+            DualBootHudBtn *b = &btns[out++];
+            memset(b, 0, sizeof(*b));
+            b->id = DB_HUD_BTN_DRV0 + i;
+            b->x = dx; b->y = next_y;
+            b->w = drv_w; b->h = btn_h;
+            b->is_active = (st->drv_slot[i] == 1 || st->drv_slot[i] == 2);
+            b->is_sd     = (st->drv_kind[i] == 1);
+            b->is_locked = (st->drv_kind[i] == 2);
+            snprintf(b->label, sizeof(b->label), "%s", st->drv_lbl[i]);
+            dx += drv_w + drv_gap;
         }
     }
     return out;
@@ -561,8 +681,16 @@ static const uint8_t *db_hud_glyph(char c)
     static const uint8_t g_U[7] = {0x11,0x11,0x11,0x11,0x11,0x11,0x0E};
     static const uint8_t g_X[7] = {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11};
     static const uint8_t g_PLUS[7] = {0x00,0x04,0x04,0x1F,0x04,0x04,0x00};
+    static const uint8_t g_0[7] = {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E};
     static const uint8_t g_1[7] = {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E};
     static const uint8_t g_2[7] = {0x0E,0x11,0x01,0x06,0x08,0x10,0x1F};
+    static const uint8_t g_3[7] = {0x1E,0x01,0x01,0x0E,0x01,0x01,0x1E};
+    static const uint8_t g_4[7] = {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02};
+    static const uint8_t g_5[7] = {0x1F,0x10,0x10,0x1E,0x01,0x01,0x1E};
+    static const uint8_t g_6[7] = {0x0E,0x10,0x10,0x1E,0x11,0x11,0x0E};
+    static const uint8_t g_7[7] = {0x1F,0x01,0x02,0x04,0x08,0x08,0x08};
+    static const uint8_t g_8[7] = {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E};
+    static const uint8_t g_9[7] = {0x0E,0x11,0x11,0x0F,0x01,0x01,0x0E};
     static const uint8_t g_Q[7] = {0x0E,0x11,0x01,0x06,0x04,0x00,0x04}; /* ? */
     static const uint8_t g_DOT[7] = {0x00,0x00,0x00,0x00,0x00,0x06,0x06};
 
@@ -574,7 +702,10 @@ static const uint8_t *db_hud_glyph(char c)
     case 'N': return g_N; case 'O': return g_O; case 'R': return g_R;
     case 'S': return g_S; case 'T': return g_T; case 'U': return g_U;
     case 'X': return g_X; case '+': return g_PLUS;
-    case '1': return g_1; case '2': return g_2;
+    case '0': return g_0; case '1': return g_1; case '2': return g_2;
+    case '3': return g_3; case '4': return g_4; case '5': return g_5;
+    case '6': return g_6; case '7': return g_7; case '8': return g_8;
+    case '9': return g_9;
     case '?': return g_Q; case '.': return g_DOT;
     default:  return g_blank;
     }
@@ -727,6 +858,16 @@ db_hud_prepare_overlay(int land_w, int land_h,
                 bg = 0x1E293BU; border = 0x38BDF8U; fg = 0xE0F2FEU;
             } else {
                 bg = 0x111827U; border = 0x64748BU; fg = 0xCBD5E1U;
+            }
+        } else if (b->id >= DB_HUD_BTN_DRV0) {
+            if (b->is_active) {
+                bg = 0x0C4A6EU; border = 0x38BDF8U; fg = 0xFFFFFFU;
+            } else if (b->is_sd) {
+                bg = 0x0B1D19U; border = 0x10B981U; fg = 0xD1FAE5U;
+            } else if (b->is_locked) {
+                bg = 0x1F1912U; border = 0xD97706U; fg = 0xFDE68AU;
+            } else {
+                bg = 0x0F172AU; border = 0x64748BU; fg = 0xE2E8F0U;
             }
         } else if (b->id >= DB_HUD_BTN_SOURCE) {
             bg = 0x0F172AU; border = 0x475569U; fg = 0xE2E8F0U;

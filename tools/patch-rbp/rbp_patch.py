@@ -88,9 +88,11 @@ PATCHES_RX3 = [
     (0x24FC88, 0x1A000004, 0xE1A07004, "display: waveform gate (1/2)"),
     (0x24FC8C, 0xE5943070, 0xEA00007E, "display: waveform gate -> always render"),
 
-    # --- touch: caution gate + playlist drag-scroll deadlock ---
+    # --- touch: caution gate + playlist drag-scroll deadlock + safe calibration ---
     (0x2DC228, 0xE1A07000, 0xE3A07000, "touch: solveCoordToKey ignores caution id"),
     (0x2DC46C, 0x0A000008, 0xEA000008, "touch: touchOn bypasses caution check"),
+    (0x34F00C, 0xEB00BC9E, 0xE320F000, "touch: Calibration keep capacitive 1:1 X factor (NOP updateFactor)"),
+    (0x34F018, 0xEB00BC9B, 0xE320F000, "touch: Calibration keep capacitive 1:1 Y factor (NOP updateFactor)"),
     (0x363774, 0xE5943030, 0xEA000028, "touch: playlist drag -> always scroll"),
     (0x363794, 0xE5845030, 0xE320F000, "touch: drag-scroll counter NOP"),
 
