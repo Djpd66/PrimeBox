@@ -176,10 +176,11 @@ if ! sh "$FIX_DEV" "$CHROOT_DIR" >> "$LAUNCH_LOG" 2>&1; then
     exit 1
 fi
 
-mkdir -p "$CHROOT_DIR/root/pdj" "$CHROOT_DIR/usr/lib" || {
+mkdir -p "$CHROOT_DIR/root/pdj" "$CHROOT_DIR/usr/lib" "$CHROOT_DIR/root/settings" || {
     log_line "ERROR: cannot create target directories in $CHROOT_DIR" >&2
     exit 1
 }
+chmod 755 "$CHROOT_DIR/root/settings" 2>/dev/null || true
 
 cp "$RBP_BIN" "$CHROOT_DIR/root/pdj/rbp" || { log_line "ERROR: failed copying $RBP_BIN" >&2; exit 1; }
 chmod 755 "$CHROOT_DIR/root/pdj/rbp"

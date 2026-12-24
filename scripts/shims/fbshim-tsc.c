@@ -246,6 +246,8 @@ static unsigned char fake_touch_fd[MAX_TRACK_FDS]; /* 0=none, 1=tsc2007, 2=ak418
 static signed char   fd_client_slot[MAX_TRACK_FDS]; /* -1=none, 0..MAX_TOUCH_CLIENTS-1 */
 static int  fd_client_inited = 0;
 static unsigned char is_gpio_fd[MAX_TRACK_FDS];
+static unsigned int   g_tsc_reg0 = TSC_MAX_X;
+static unsigned short g_tsc_reg1 = TSC_MAX_Y;
 static pthread_mutex_t g_touch_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void init_fd_client_table_locked(void)
@@ -850,6 +852,8 @@ static void *reader_thread(void *arg)
     int slot_y[MAX_MT_SLOTS];
     int last_flag = 0, last_x = 0, last_y = 0;
     int hud_swallow = 0;
+    int hold_frames = 0;
+    unsigned long long last_push_ms = 0;
     int diag_events = 0;
     int diag_errs = 0;
     (void)arg;
@@ -866,6 +870,27 @@ static void *reader_thread(void *arg)
     pthread_sigmask(SIG_BLOCK, &pipe_set, NULL);
 
     for (;;) {
+        if (last_flag > 0 && !hud_swallow) {
+            struct pollfd pfd;
+            pfd.fd = evfd;
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            int pr = real_poll(&pfd, 1, 16);
+            if (pr == 0) {
+                /* Match real resistive tsc2007/ak4187 continuous sample streaming while held.
+                 * Pioneer's Touchscreen Calibration (Calibration::dataHandler) and long-press
+                 * handlers rely on repeated flag=1 samples even when a finger is stationary. */
+                push_touch(1, last_x, last_y);
+                last_push_ms = db_monotonic_ms();
+                hold_frames++;
+                if (g_touch_verbose && (hold_frames == 1 || hold_frames == 25 || hold_frames == 100)) {
+                    tlog("touch: hold stream frame=%d out=(%d,%d)\n", hold_frames, last_x, last_y);
+                }
+                continue;
+            }
+            if (pr < 0 && errno == EINTR)
+                continue;
+        }
         ssize_t n = real_read(evfd, &ev, sizeof(ev));
         if (n != (ssize_t)sizeof(ev)) {
             if (n < 0 && (errno == EINTR || errno == EAGAIN))
@@ -878,6 +903,7 @@ static void *reader_thread(void *arg)
             if (last_flag > 0) {
                 push_touch(0, last_x, last_y);
                 last_flag = 0;
+                hold_frames = 0;
             }
             btn_touch_down = 0;
             st_has_xy = 0;
@@ -979,6 +1005,7 @@ static void *reader_thread(void *arg)
                 if (cur_flag && last_flag <= 0) {
                     if (hud_handle_touch_down(sx, sy)) {
                         hud_swallow = 1;
+                        hold_frames = 0;
                         last_flag = 1;
                         last_x = lx;
                         last_y = ly;
@@ -989,6 +1016,7 @@ static void *reader_thread(void *arg)
                 if (hud_swallow) {
                     if (!cur_flag) {
                         hud_swallow = 0;
+                        hold_frames = 0;
                         last_flag = 0;
                     }
                     break;
@@ -1002,13 +1030,18 @@ static void *reader_thread(void *arg)
                         push_touch(1, lx, ly);
                         usleep(6000);
                         push_touch(1, lx, ly);
+                        last_push_ms = db_monotonic_ms();
+                        hold_frames = 0;
                     } else if (!cur_flag && last_flag > 0) {
                         /* Touch up: emit 2 frames spaced by 4ms so lifts never get dropped. */
                         push_touch(0, lx, ly);
                         usleep(4000);
                         push_touch(0, lx, ly);
+                        hold_frames = 0;
                     } else {
                         push_touch(cur_flag, lx, ly);
+                        if (cur_flag)
+                            last_push_ms = db_monotonic_ms();
                     }
                     if (g_touch_verbose || cur_flag != last_flag) {
                         tlog("touch: raw=(%d,%d) flag=%d -> out=(%d,%d)\n",
@@ -1017,6 +1050,17 @@ static void *reader_thread(void *arg)
                     last_flag = cur_flag;
                     last_x = lx;
                     last_y = ly;
+                } else if (cur_flag && last_flag > 0) {
+                    /* Keep streaming ~60Hz even when evdev delivers unchanged ABS_MT_PRESSURE/etc. */
+                    unsigned long long now_ms = db_monotonic_ms();
+                    if (now_ms >= last_push_ms && (now_ms - last_push_ms) >= 16ULL) {
+                        push_touch(1, last_x, last_y);
+                        last_push_ms = now_ms;
+                        hold_frames++;
+                        if (g_touch_verbose && (hold_frames == 1 || hold_frames == 25 || hold_frames == 100)) {
+                            tlog("touch: hold stream frame=%d out=(%d,%d)\n", hold_frames, last_x, last_y);
+                        }
+                    }
                 }
             }
             break;
@@ -1125,8 +1169,46 @@ static int tsc_open_impl(int is_ak, int flags)
 
 /* ============ entry points ============ */
 
+static void maybe_log_settings_open(const char *pathname, int fd)
+{
+    static char seen[32][96];
+    static int seen_n = 0;
+    if (fd >= 0 || !pathname || !*pathname)
+        return;
+    if (!strcasestr(pathname, "backlight") &&
+        !strcasestr(pathname, "brightness") &&
+        !strcasestr(pathname, "pwm") &&
+        !strcasestr(pathname, "calib") &&
+        !strcasestr(pathname, "touchpanel") &&
+        !strcasestr(pathname, "settings") &&
+        !strcasestr(pathname, "eeprom") &&
+        !strcasestr(pathname, "nvram") &&
+        !strcasestr(pathname, "standby") &&
+        !strcasestr(pathname, "dimmer"))
+        return;
+    int saved_errno = errno;
+    pthread_mutex_lock(&g_touch_lock);
+    for (int i = 0; i < seen_n; i++) {
+        if (strncmp(seen[i], pathname, sizeof(seen[i]) - 1) == 0) {
+            pthread_mutex_unlock(&g_touch_lock);
+            errno = saved_errno;
+            return;
+        }
+    }
+    if (seen_n < 32) {
+        snprintf(seen[seen_n], sizeof(seen[seen_n]), "%s", pathname);
+        seen_n++;
+        pthread_mutex_unlock(&g_touch_lock);
+        tlog("settings: open miss path=%s errno=%d\n", pathname, saved_errno);
+    } else {
+        pthread_mutex_unlock(&g_touch_lock);
+    }
+    errno = saved_errno;
+}
+
 static void track_regular_fd(int fd, const char *pathname)
 {
+    maybe_log_settings_open(pathname, fd);
     if (fd < 0 || fd >= MAX_TRACK_FDS)
         return;
     unsigned char gpio = (pathname && strstr(pathname, "gpiodrv")) ? 1 : 0;
@@ -1332,21 +1414,43 @@ int ioctl(int fd, unsigned long request, ...)
     case 0x80046b00:            /* _IOR(0x6b,0,4): read max X */
     case 0x80046a00: {          /* _IOR(0x6a,0,4): read max X */
         unsigned int *p = (unsigned int *)arg;
-        if (p) *p = TSC_MAX_X;
+        pthread_mutex_lock(&g_touch_lock);
+        if (p) *p = g_tsc_reg0;
+        pthread_mutex_unlock(&g_touch_lock);
         return 0;
     }
     case 0x40046b00:            /* _IOW(0x6b,0,4): write max X */
-    case 0x40046a00:            /* _IOW(0x6a,0,4): write max X */
+    case 0x40046a00: {          /* _IOW(0x6a,0,4): write max X */
+        if (arg) {
+            unsigned int v = *(const unsigned int *)arg;
+            pthread_mutex_lock(&g_touch_lock);
+            g_tsc_reg0 = v;
+            pthread_mutex_unlock(&g_touch_lock);
+            if (g_touch_verbose)
+                tlog("touch: rbp_ioctl write reg0=%u (req=0x%lx)\n", v, request);
+        }
         return 0;
+    }
     case 0x80026b01:            /* _IOR(0x6b,1,2): read max Y */
     case 0x80026a01: {          /* _IOR(0x6a,1,2): read max Y */
         unsigned short *p = (unsigned short *)arg;
-        if (p) *p = TSC_MAX_Y;
+        pthread_mutex_lock(&g_touch_lock);
+        if (p) *p = g_tsc_reg1;
+        pthread_mutex_unlock(&g_touch_lock);
         return 0;
     }
     case 0x40026b01:            /* _IOW(0x6b,1,2): write max Y */
-    case 0x40026a01:            /* _IOW(0x6a,1,2): write max Y */
+    case 0x40026a01: {          /* _IOW(0x6a,1,2): write max Y */
+        if (arg) {
+            unsigned short v = *(const unsigned short *)arg;
+            pthread_mutex_lock(&g_touch_lock);
+            g_tsc_reg1 = v;
+            pthread_mutex_unlock(&g_touch_lock);
+            if (g_touch_verbose)
+                tlog("touch: rbp_ioctl write reg1=%u (req=0x%lx)\n", (unsigned)v, request);
+        }
         return 0;
+    }
     default:
         break;
     }
