@@ -27,6 +27,11 @@
 #   --no-rx3-toolkit      Skip building Tratosca/rx3-toolkit (stock XDJ-RX3)
 #   --require-rx3-toolkit Fail build if rx3-toolkit cannot be built (default: warn & continue)
 #   --rx3-toolkit-src=DIR Use existing local Tratosca/rx3-toolkit clone instead of cloning
+#   --with-xz-mods        Build/configure OpticMystic/XZ-Mods (xdj-xz-toolkit) for XDJ-XZ ONLY
+#   --no-xz-mods          Skip building OpticMystic/XZ-Mods (stock XDJ-XZ)
+#   --xz-mods=LIST        Modules to enable for XDJ-XZ: stems,themes,games,all,none (default: all)
+#   --require-xz-mods     Fail build if XZ-Mods cannot be built (default: warn & continue)
+#   --xz-mods-src=DIR     Use existing local OpticMystic/xdj-xz-toolkit clone instead of cloning
 #   --clean-build         Clean stale build outputs (.cache/directfb-build, deploy/, DOWGRANIA/) before rebuilding
 #   --keep-gpl-tmp        Keep temporary unpacked GPL files in <output-dir>/.gpl-tmp-<model>
 #   -h, --help            Show this help
@@ -63,6 +68,11 @@ WITH_RX3_TOOLKIT=1
 RX3_TOOLKIT_EXPLICIT=0
 REQUIRE_RX3_TOOLKIT=0
 RX3_TOOLKIT_SRC_OPT=""
+WITH_XZ_MODS=1
+XZ_MODS_EXPLICIT=0
+REQUIRE_XZ_MODS=0
+XZ_MODS_SRC_OPT=""
+XZ_MODS_MODULES="all"
 
 for arg in "$@"; do
     case "$arg" in
@@ -75,10 +85,15 @@ for arg in "$@"; do
         --no-rx3-toolkit)    WITH_RX3_TOOLKIT=0; RX3_TOOLKIT_EXPLICIT=1 ;;
         --require-rx3-toolkit) WITH_RX3_TOOLKIT=1; REQUIRE_RX3_TOOLKIT=1; RX3_TOOLKIT_EXPLICIT=1 ;;
         --rx3-toolkit-src=*) WITH_RX3_TOOLKIT=1; RX3_TOOLKIT_SRC_OPT="${arg#*=}"; RX3_TOOLKIT_EXPLICIT=1 ;;
+        --with-xz-mods)      WITH_XZ_MODS=1; XZ_MODS_EXPLICIT=1 ;;
+        --no-xz-mods)        WITH_XZ_MODS=0; XZ_MODS_EXPLICIT=1 ;;
+        --xz-mods=*)         XZ_MODS_MODULES="${arg#*=}"; WITH_XZ_MODS=1; XZ_MODS_EXPLICIT=1 ;;
+        --require-xz-mods)   WITH_XZ_MODS=1; REQUIRE_XZ_MODS=1; XZ_MODS_EXPLICIT=1 ;;
+        --xz-mods-src=*)     WITH_XZ_MODS=1; XZ_MODS_SRC_OPT="${arg#*=}"; XZ_MODS_EXPLICIT=1 ;;
         --clean-build)       CLEAN_BUILD=1 ;;
         --keep-gpl-tmp)      KEEP_GPL_TMP=1 ;;
         -h|--help)
-            sed -n '2,32p' "$0" | sed 's/^# \?//'
+            sed -n '2,37p' "$0" | sed 's/^# \?//'
             exit 0
             ;;
         -*)
@@ -138,6 +153,51 @@ if [ "$SKIP_BUILD" -eq 0 ] && [ "$RX3_TOOLKIT_EXPLICIT" -eq 0 ] && [ -t 0 ]; the
                 1|stock|STOCK|n|N|nie|NIE|no|NO) WITH_RX3_TOOLKIT=0 ;;
                 ""|2|t|T|tak|TAK|y|Y|yes|YES)    WITH_RX3_TOOLKIT=1 ;;
                 *) echo "!! nieznany wybor '$RX3_TK_ANS' — domyslnie 2 (XDJ-RX3 + rx3-toolkit)" >&2; WITH_RX3_TOOLKIT=1 ;;
+            esac
+            ;;
+    esac
+fi
+
+# Interactive 2-step prompt asking whether to install OpticMystic/XZ-Mods and which modules (XDJ-XZ ONLY)
+if [ "$SKIP_BUILD" -eq 0 ] && [ "$XZ_MODS_EXPLICIT" -eq 0 ] && [ -t 0 ]; then
+    case "$TARGET" in
+        xz|all)
+            echo
+            echo "Wersja XDJ-XZ (OpticMystic/XZ-Mods / xdj-xz-toolkit dziala WYLACZNIE na XDJ-XZ):"
+            echo "  1) Tylko stock XDJ-XZ"
+            echo "  2) XDJ-XZ + OpticMystic/XZ-Mods (Stems, Themes, Games)"
+            printf "Wybor [1-2, domyslnie 2]: "
+            read -r XZ_MOD_ANS || XZ_MOD_ANS="2"
+            case "$XZ_MOD_ANS" in
+                1|stock|STOCK|n|N|nie|NIE|no|NO) WITH_XZ_MODS=0 ;;
+                ""|2|t|T|tak|TAK|y|Y|yes|YES)
+                    WITH_XZ_MODS=1
+                    echo
+                    echo "Ktore moduly XZ-Mods zainstalowac (XDJ-XZ v1.26)?"
+                    echo "  1) Wszystko (stems,themes,games)"
+                    echo "  2) Tylko Stems (OverCue / izolacja sciezek)"
+                    echo "  3) Tylko Themes (motywy ekranu / UI)"
+                    echo "  4) Tylko Games / Extras"
+                    echo "  5) Wlasny wybor (np. stems,themes)"
+                    printf "Wybor [1-5, domyslnie 1]: "
+                    read -r XZ_MOD_SEL || XZ_MOD_SEL="1"
+                    case "$XZ_MOD_SEL" in
+                        ""|1|all|ALL)       XZ_MODS_MODULES="all" ;;
+                        2|stems|STEMS)      XZ_MODS_MODULES="stems" ;;
+                        3|themes|THEMES)    XZ_MODS_MODULES="themes" ;;
+                        4|games|GAMES)      XZ_MODS_MODULES="games" ;;
+                        5|custom|CUSTOM)
+                            printf "Podaj moduly oddzielone przecinkiem (stems,themes,games): "
+                            read -r XZ_MOD_CUSTOM || XZ_MOD_CUSTOM="all"
+                            XZ_MODS_MODULES="${XZ_MOD_CUSTOM:-all}"
+                            ;;
+                        *)
+                            echo "!! nieznany wybor '$XZ_MOD_SEL' — domyslnie 1 (stems,themes,games)" >&2
+                            XZ_MODS_MODULES="all"
+                            ;;
+                    esac
+                    ;;
+                *) echo "!! nieznany wybor '$XZ_MOD_ANS' — domyslnie 2 (XDJ-XZ + XZ-Mods: all)" >&2; WITH_XZ_MODS=1; XZ_MODS_MODULES="all" ;;
             esac
             ;;
     esac
@@ -216,9 +276,11 @@ verify_repo_patches() {
     check_file_marker "scripts/device/enginex-rkb/launch.sh" "powerbtn" "powerbtn launcher hook"
     check_file_marker "scripts/device/enginex-rkb/launch.sh" "ENG2RB_BIN" "eng2rb launcher hook"
     check_file_marker "scripts/device/enginex-rkb/launch.sh" "rx3toolkit.so" "XDJ-RX3-only rx3-toolkit launcher gate"
+    check_file_marker "scripts/device/enginex-rkb/launch.sh" "xzmods.so" "XDJ-XZ-only XZ-Mods launcher gate"
     check_file_marker "scripts/device/enginex-rkb/launch.sh" 'DFB_ROTATE="right"' "Prime 4 portrait rotation (right/270)"
     check_file_marker "scripts/device/enginex-rkb/stop.sh" "powerbtn" "powerbtn stop hook"
     check_file_marker "scripts/build-rx3-toolkit.sh" "librx3_core.so" "rx3-toolkit ARM32 builder script"
+    check_file_marker "scripts/build-xz-mods.sh" "OpticMystic/xdj-xz-toolkit" "XZ-Mods ARM32 builder script"
     if [ "$PATCH_FAIL" -ne 0 ]; then
         echo "!! Repo files are out of date. Sync the latest repository files before running ./install.sh." >&2
         exit 1
@@ -259,7 +321,7 @@ PY
     done
     [ "$DFB_FOUND" -eq 1 ] || { echo "!! no libdirectfb_fbdev-rot16*.so found in $ASSETS_DIR" >&2; exit 1; }
     echo "[+] verified fresh build assets:"
-    for af in "$ASSETS_DIR/powerbtn" "$ASSETS_DIR/eng2rb" "$ASSETS_DIR/knobshim2.so" "$ASSETS_DIR/fbshim-tsc.so" "$ASSETS_DIR/rx3toolkit.so" "$ASSETS_DIR/usb-watch.sh" "$ASSETS_DIR"/libdirectfb_fbdev-rot16*.so; do
+    for af in "$ASSETS_DIR/powerbtn" "$ASSETS_DIR/eng2rb" "$ASSETS_DIR/knobshim2.so" "$ASSETS_DIR/fbshim-tsc.so" "$ASSETS_DIR/rx3toolkit.so" "$ASSETS_DIR/xzmods.so" "$ASSETS_DIR/xzmods.conf" "$ASSETS_DIR/usb-watch.sh" "$ASSETS_DIR"/libdirectfb_fbdev-rot16*.so; do
         [ -f "$af" ] || continue
         sz="$(wc -c < "$af" | tr -d ' ')"
         h="$(sha256sum "$af" 2>/dev/null | awk '{print substr($1,1,12)}')"
@@ -267,6 +329,9 @@ PY
     done
     if [ -n "$RX3_ROOTFS_READY" ] && [ ! -f "$ASSETS_DIR/rx3toolkit.so" ]; then
         echo "    [INFO] rx3toolkit.so not bundled (XDJ-RX3 will run stock; use --with-rx3-toolkit with clang+lld)"
+    fi
+    if [ -n "$XZ_ROOTFS_READY" ] && [ ! -f "$ASSETS_DIR/xzmods.so" ]; then
+        echo "    [INFO] xzmods.so not bundled (XDJ-XZ will run stock; use --with-xz-mods --xz-mods=stems,themes,games)"
     fi
 }
 
@@ -797,6 +862,22 @@ if [ "$SKIP_BUILD" -eq 0 ] && { [ -n "$XZ_ROOTFS_READY" ] || [ -n "$RX3_ROOTFS_R
         rm -f "$REPO_ROOT/deploy/prime4/rx3toolkit.so" "$REPO_ROOT/deploy/prime4/rx3toolkit.manifest"
     fi
 
+    # Build/configure optional OpticMystic/XZ-Mods (xdj-xz-toolkit) strictly for XDJ-XZ (never for XDJ-RX3)
+    if [ "$WITH_XZ_MODS" -eq 1 ] && [ -n "$XZ_ROOTFS_READY" ]; then
+        echo "[+] building OpticMystic/XZ-Mods ($XZ_MODS_MODULES) natively on Linux (XDJ-XZ ONLY — ignored on XDJ-RX3)..."
+        XZ_MOD_ARGS="--install-deps --modules=$XZ_MODS_MODULES --xz-rootfs=$XZ_ROOTFS_READY"
+        [ "$REQUIRE_XZ_MODS" -eq 0 ] && XZ_MOD_ARGS="$XZ_MOD_ARGS --optional"
+        [ -n "$XZ_MODS_SRC_OPT" ] && XZ_MOD_ARGS="$XZ_MOD_ARGS --src=$XZ_MODS_SRC_OPT"
+        # shellcheck disable=SC2086
+        bash "$REPO_ROOT/scripts/build-xz-mods.sh" $XZ_MOD_ARGS
+    elif [ -n "$XZ_ROOTFS_READY" ]; then
+        echo "[=] skipping XZ-Mods (--no-xz-mods); XDJ-XZ will run stock"
+        rm -f "$REPO_ROOT/deploy/prime4/xzmods.so" "$REPO_ROOT/deploy/prime4/xzmods.manifest" "$REPO_ROOT/deploy/prime4/xzmods.conf"
+    else
+        echo "[=] target is XDJ-RX3 only — XZ-Mods strictly skipped"
+        rm -f "$REPO_ROOT/deploy/prime4/xzmods.so" "$REPO_ROOT/deploy/prime4/xzmods.manifest" "$REPO_ROOT/deploy/prime4/xzmods.conf"
+    fi
+
     echo "[+] compiling shims, patched rbp-audio, DirectFB & packaging EngineX bundle..."
     # shellcheck disable=SC2086
     bash "$REPO_ROOT/scripts/build-enginex-prime4.sh" $BUILD_ARGS
@@ -823,7 +904,8 @@ GOTOWE. Folder DOWGRANIA/ zawiera swiezo skompilowany i zweryfikowany
 komplet plikow na Denon Prime 4 (DirectFB SetRegion#+primaryUpdateRegion#,
 powerbtn, eng2rb zero-write shadow — zero zapisu na USB/SD + automatyczne
 laczenie playlist Rekordbox i Engine DJ, USB/SD dual-slot + eject sd,
-opcjonalny mod Tratosca/rx3-toolkit WYLACZNIE dla XDJ-RX3 z auto-fallback).
+opcjonalny mod Tratosca/rx3-toolkit WYLACZNIE dla XDJ-RX3 z auto-fallback,
+opcjonalny mod OpticMystic/XZ-Mods WYLACZNIE dla XDJ-XZ z auto-fallback).
 
 Przed wgraniem na czysto (NA PRIME 4 przez SSH) — bezpiecznie odmontuj
 stare bind-mounty zanim usuniesz katalogi:

@@ -209,6 +209,15 @@ if [ -d "$RKB" ]; then
     else
         log "INFO rx3toolkit.so brak w $RKB/assets — XDJ-RX3 uruchomi sie w trybie stock (opcjonalnie przebuduj z clang+lld)"
     fi
+    if [ -f "$RKB/assets/xzmods.so" ]; then
+        _xzm="$(sed -n 's/^XZMODS_MODULES=//p' "$RKB/assets/xzmods.conf" 2>/dev/null | tail -n 1 || true)"
+        log "OK xzmods.so obecny w $RKB/assets (OpticMystic/XZ-Mods — TYLKO XDJ-XZ, moduly: ${_xzm:-all}; pomijany na XDJ-RX3; wylacznik: /data/xz-mods.off)"
+    elif [ -f "$RKB/assets/xzmods.conf" ]; then
+        _xzm="$(sed -n 's/^XZMODS_MODULES=//p' "$RKB/assets/xzmods.conf" 2>/dev/null | tail -n 1 || true)"
+        log "INFO xzmods.conf obecny (moduly: ${_xzm:-none}), ale brak xzmods.so — XDJ-XZ uruchomi sie w trybie stock"
+    else
+        log "INFO xzmods.so brak w $RKB/assets — XDJ-XZ uruchomi sie w trybie stock (opcjonalnie --with-xz-mods)"
+    fi
 fi
 
 if [ -x "$RX3/lib/ld-linux.so.3" ]; then
@@ -347,6 +356,22 @@ Mod Tratosca/rx3-toolkit (TYLKO XDJ-RX3 — NIGDY nie laduje sie na XDJ-XZ):
       touch /data/rx3-toolkit.off
     lub DUALBOOT_RX3_TOOLKIT=0 w /data/enginex/rkb/profile.
     Ponowne wlaczenie: rm -f /data/rx3-toolkit.off
+
+Mod OpticMystic/XZ-Mods / xdj-xz-toolkit (TYLKO XDJ-XZ — NIGDY nie laduje sie na XDJ-RX3):
+  - Jesli podczas ./install.sh wybrano XZ-Mods i zbudowano xzmods.so, launch.sh
+    automatycznie laduje go WYLACZNIE w trybie XDJ-XZ PO shimach Prime 4
+    (fbshim.so:audioshim.so:knobshim.so:xzmods.so).
+  - Wybrane moduly (stems, themes, games) zapisywane sa w assets/xzmods.conf
+    i przekazywane jako XZMODS_MODULES / XZMODS_STEMS / XZMODS_THEMES / XZMODS_GAMES.
+  - Wewnetrzny zapisywalny katalog na konsoli: /data/xz-mods
+    (USB/SD pozostaja nietkniete — zero zapisow na nosnik).
+  - Bezpieczenstwo na imprezie (auto-fallback): jesli rbp z xzmods.so
+    wyjdzie bledem w pierwszych 8s, launch.sh zapisuje log
+    /data/rbp-p-xzmods-crash.log i automatycznie uruchamia stockowy XDJ-XZ.
+  - Reczne wylaczenie bez przeinstalowywania:
+      touch /data/xz-mods.off
+    lub DUALBOOT_XZ_MODS=0 w /data/enginex/rkb/profile.
+    Ponowne wlaczenie: rm -f /data/xz-mods.off
 
 Przyciski ekranowe HUD (OBIE konsole: XDJ-RX3 i XDJ-XZ):
   - Czysty pasek na srodku gornej krawedzi ekranu (nie zaslania przycisku INFO):

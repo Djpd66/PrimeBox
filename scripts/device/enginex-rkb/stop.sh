@@ -48,6 +48,7 @@ for d in "${CHROOT_DIR:-}" "${XZ_RUN:-/data/xz-run}" "${RBX3_RUN:-/data/rbx3-run
         unmount_tree_under "$d/media/$s/sda1"
     done
     unmount_tree_under "$d/data/rx3-toolkit"
+    unmount_tree_under "$d/data/xz-mods"
 done
 for s in usb1 usb2; do
     unmount_tree_under "/media/$s/sda1"

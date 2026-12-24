@@ -244,6 +244,55 @@ else
     rm -f "$CHROOT_DIR/root/pdj/rx3toolkit.so" "$CHROOT_DIR/usr/lib/rx3toolkit.so"
 fi
 
+# Optional OpticMystic/XZ-Mods (xdj-xz-toolkit) runtime hook — STRICTLY XDJ-XZ ONLY (NEVER XDJ-RX3).
+XZ_MODS_SO=""
+XZ_MODS_ENABLED=0
+XZ_MODS_OFF_FILE="${XZ_MODS_OFF_FILE:-/data/xz-mods.off}"
+XZMODS_MODULES="none"
+XZMODS_STEMS="0"
+XZMODS_THEMES="0"
+XZMODS_GAMES="0"
+if [ "$DUALBOOT_MODEL" = "xz" ]; then
+    XZ_MODS_CAND=$(pick_asset xzmods.so)
+    XZ_MODS_CONF_CAND=$(pick_asset xzmods.conf)
+    if [ -f "$XZ_MODS_CONF_CAND" ]; then
+        _m=$(sed -n 's/^XZMODS_MODULES=\([a-z0-9,]*\)$/\1/p' "$XZ_MODS_CONF_CAND" | tail -n 1 || true)
+        _s=$(sed -n 's/^XZMODS_STEMS=\([01]\)$/\1/p' "$XZ_MODS_CONF_CAND" | tail -n 1 || true)
+        _t=$(sed -n 's/^XZMODS_THEMES=\([01]\)$/\1/p' "$XZ_MODS_CONF_CAND" | tail -n 1 || true)
+        _g=$(sed -n 's/^XZMODS_GAMES=\([01]\)$/\1/p' "$XZ_MODS_CONF_CAND" | tail -n 1 || true)
+        [ -n "$_m" ] && XZMODS_MODULES="$_m"
+        [ -n "$_s" ] && XZMODS_STEMS="$_s"
+        [ -n "$_t" ] && XZMODS_THEMES="$_t"
+        [ -n "$_g" ] && XZMODS_GAMES="$_g"
+    fi
+    if [ "${DUALBOOT_XZ_MODS:-1}" = "0" ] || [ -e "$XZ_MODS_OFF_FILE" ]; then
+        log_line "xz-mods disabled (DUALBOOT_XZ_MODS=${DUALBOOT_XZ_MODS:-1}, off_file=$XZ_MODS_OFF_FILE)"
+        rm -f "$CHROOT_DIR/root/pdj/xzmods.so" "$CHROOT_DIR/usr/lib/xzmods.so"
+    elif [ -f "$XZ_MODS_CAND" ]; then
+        if cp "$XZ_MODS_CAND" "$CHROOT_DIR/root/pdj/xzmods.so" && \
+           cp "$XZ_MODS_CAND" "$CHROOT_DIR/usr/lib/xzmods.so"; then
+            chmod 755 "$CHROOT_DIR/root/pdj/xzmods.so" "$CHROOT_DIR/usr/lib/xzmods.so"
+            XZ_MODS_SO="/usr/lib/xzmods.so"
+            XZ_MODS_ENABLED=1
+            # Writable internal Prime 4 runtime dir (keeps user USB/SD drives 100% zero-write)
+            mkdir -p /data/xz-mods "$CHROOT_DIR/data/xz-mods" "$CHROOT_DIR/tmp/xz-mods" 2>/dev/null || true
+            if [ -d /data/xz-mods ] && ! mountpoint -q "$CHROOT_DIR/data/xz-mods" 2>/dev/null; then
+                mount --bind /data/xz-mods "$CHROOT_DIR/data/xz-mods" 2>/dev/null || true
+            fi
+            log_line "xz-mods enabled for XDJ-XZ ($XZ_MODS_CAND -> /usr/lib/xzmods.so, modules=$XZMODS_MODULES)"
+        else
+            log_line "WARN: failed copying xzmods.so — continuing with stock XDJ-XZ"
+            rm -f "$CHROOT_DIR/root/pdj/xzmods.so" "$CHROOT_DIR/usr/lib/xzmods.so"
+        fi
+    else
+        log_line "xz-mods not installed (xzmods.so absent, configured modules=$XZMODS_MODULES) — running stock XDJ-XZ"
+        rm -f "$CHROOT_DIR/root/pdj/xzmods.so" "$CHROOT_DIR/usr/lib/xzmods.so"
+    fi
+else
+    # Safety guarantee: never leave or preload xz-mods inside XDJ-RX3 chroot
+    rm -f "$CHROOT_DIR/root/pdj/xzmods.so" "$CHROOT_DIR/usr/lib/xzmods.so"
+fi
+
 DFB_SYS_DIR=""
 for d in "$CHROOT_DIR"/usr/lib/directfb-1.4-*/systems; do
     [ -d "$d" ] && DFB_SYS_DIR="$d" && break
@@ -276,7 +325,7 @@ else
     log_line "DirectFB module installed: $DFB_SYS_DIR/libdirectfb_fbdev.so (from $DFB_SO)"
 fi
 
-rm -f /tmp/guard_LocalDBServer /tmp/req_LocalDBServer /tmp/knobshim.log /tmp/audioshim.log /tmp/fbshim-tsc.log /tmp/rx3-toolkit.log /tmp/dfbdig*.log /tmp/crash.log /tmp/rot_surface.dump /tmp/dualboot_hud_ui /tmp/dualboot_hud_ui.tmp /tmp/dualboot_menu_req /tmp/dualboot_hud_cmd /tmp/dualboot_eject_req
+rm -f /tmp/guard_LocalDBServer /tmp/req_LocalDBServer /tmp/knobshim.log /tmp/audioshim.log /tmp/fbshim-tsc.log /tmp/rx3-toolkit.log /tmp/xz-mods.log /tmp/dfbdig*.log /tmp/crash.log /tmp/rot_surface.dump /tmp/dualboot_hud_ui /tmp/dualboot_hud_ui.tmp /tmp/dualboot_menu_req /tmp/dualboot_hud_cmd /tmp/dualboot_eject_req
 rm -f /data/rbp-p.log /data/edb_d.log
 
 export EDB_BIN=/usr/bin
@@ -337,6 +386,7 @@ cleanup() {
     done
     unmount_tree_under /tmp/dualboot-extra
     unmount_tree_under "$CHROOT_DIR/data/rx3-toolkit"
+    unmount_tree_under "$CHROOT_DIR/data/xz-mods"
     systemctl start edisksd.service 2>/dev/null || true
 }
 
@@ -360,6 +410,8 @@ esac
 BASE_LD_PRELOAD="${CRASH_SO_PRELOAD}/usr/lib/fbshim.so:/usr/lib/audioshim.so:/usr/lib/knobshim.so"
 if [ "$DUALBOOT_MODEL" = "rx3" ] && [ "$RX3_TOOLKIT_ENABLED" -eq 1 ] && [ -n "$RX3_TOOLKIT_SO" ]; then
     ACTIVE_LD_PRELOAD="${BASE_LD_PRELOAD}:${RX3_TOOLKIT_SO}"
+elif [ "$DUALBOOT_MODEL" = "xz" ] && [ "$XZ_MODS_ENABLED" -eq 1 ] && [ -n "$XZ_MODS_SO" ]; then
+    ACTIVE_LD_PRELOAD="${BASE_LD_PRELOAD}:${XZ_MODS_SO}"
 else
     ACTIVE_LD_PRELOAD="$BASE_LD_PRELOAD"
 fi
@@ -383,6 +435,12 @@ start_rbp_proc() {
         TOUCH_VERBOSE="${TOUCH_VERBOSE:-1}" \
         RX3_TOOLKIT_PLATFORM="prime4" \
         RX3_TOOLKIT_RUNTIME="/data/rx3-toolkit" \
+        XZMODS_PLATFORM="prime4" \
+        XZMODS_RUNTIME="/data/xz-mods" \
+        XZMODS_MODULES="$XZMODS_MODULES" \
+        XZMODS_STEMS="$XZMODS_STEMS" \
+        XZMODS_THEMES="$XZMODS_THEMES" \
+        XZMODS_GAMES="$XZMODS_GAMES" \
         LD_PRELOAD="$_preload" \
         /lib/ld-linux.so.3 /root/pdj/rbp $RBP_NET_FLAG </dev/null >/data/rbp-p.log 2>&1 &
     RBP_PID=$!
@@ -446,6 +504,27 @@ if [ "$STOPPING" -eq 0 ] && [ "$RC" -ne 0 ] && \
     wait "$RBP_PID" || RC=$?
 fi
 
+# Gig-safe automatic fallback: if XDJ-XZ rbp exits early with xz-mods enabled,
+# retry once immediately WITHOUT xzmods.so so the gig is never killed.
+XZ_BOOT_GRACE="${XZ_MODS_BOOT_GRACE:-8}"
+if [ "$STOPPING" -eq 0 ] && [ "$RC" -ne 0 ] && \
+   [ "$DUALBOOT_MODEL" = "xz" ] && [ "$XZ_MODS_ENABLED" -eq 1 ] && \
+   [ "${DUALBOOT_XZ_MODS_AUTO_FALLBACK:-1}" != "0" ] && \
+   [ "$RBP_UPTIME" -le "$XZ_BOOT_GRACE" ]; then
+    log_line "WARN: rbp exited early (code=$RC after ${RBP_UPTIME}s) with xz-mods enabled — falling back to stock XDJ-XZ without xzmods.so"
+    cp -f /data/rbp-p.log /data/rbp-p-xzmods-crash.log 2>/dev/null || true
+    XZ_MODS_ENABLED=0
+    start_rbp_proc "$BASE_LD_PRELOAD"
+    log_line "relaunched stock XDJ-XZ rbp (pid=$RBP_PID, ld_preload=$BASE_LD_PRELOAD)"
+    wait_for_rbp_fifo
+    if kill -0 "$RBP_PID" 2>/dev/null; then
+        CHROOT_DIR="$CHROOT_DIR" DUALBOOT_MODEL="$DUALBOOT_MODEL" ENG2RB_BIN="$ENG2RB_BIN" sh "$USB_WATCH" start >/dev/null 2>&1 || true
+        log_line "fallback stock XDJ-XZ alive; usb-watch ensured for chroot=$CHROOT_DIR"
+    fi
+    RC=0
+    wait "$RBP_PID" || RC=$?
+fi
+
 if [ "$STOPPING" -eq 1 ]; then
     RC=0
 fi
@@ -471,6 +550,10 @@ if [ "$RC" -ne 0 ]; then
         if [ -f /tmp/rx3-toolkit.log ]; then
             echo "--- tail /tmp/rx3-toolkit.log ---"
             tail -n 20 /tmp/rx3-toolkit.log 2>/dev/null || true
+        fi
+        if [ -f /tmp/xz-mods.log ]; then
+            echo "--- tail /tmp/xz-mods.log ---"
+            tail -n 20 /tmp/xz-mods.log 2>/dev/null || true
         fi
     } >> "$LAUNCH_LOG" 2>/dev/null || true
 else
