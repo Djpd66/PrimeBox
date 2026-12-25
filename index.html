@@ -41,10 +41,10 @@
     position:sticky;top:0;z-index:20;background:rgba(11,17,24,.92);
     backdrop-filter:blur(8px);border-bottom:1px solid var(--line);
   }
-  nav.tabs .wrap{display:flex;gap:6px;flex-wrap:wrap;padding:10px 24px}
+  nav.tabs .wrap{display:flex;gap:2px;flex-wrap:nowrap;overflow-x:auto;padding:10px 20px}
   nav.tabs a{
-    color:var(--muted);font-weight:600;font-size:13.5px;padding:8px 12px;border-radius:8px;
-    border:1px solid transparent;
+    color:var(--muted);font-weight:600;font-size:13px;padding:7px 10px;border-radius:8px;
+    border:1px solid transparent;white-space:nowrap;flex-shrink:0;
   }
   nav.tabs a:hover{color:#fff;background:#142030;text-decoration:none}
   main{padding:34px 24px 80px}
@@ -145,6 +145,31 @@
   .emu-status-tag{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;border:1px solid #29455c;color:#bfeaf5}
   .emu-status-tag.err{border-color:#70333a;color:#ffb4b4;background:#2a1216}
   .emu-status-tag.ok{border-color:#205c47;color:#a8f0d3;background:#0d241c}
+  /* OpenPlatter v1.0.0 Gallery */
+  .pp-hero-box{background:linear-gradient(135deg,#0d1726 0%,#08101c 60%,#121c2f 100%);border:1px solid #26486e;border-radius:14px;padding:20px;margin-bottom:18px}
+  .pp-hero-meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+  .pp-filters{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+  .pp-fbtn{background:#101c2c;color:#cbd8ea;border:1px solid #2a3f5c;border-radius:8px;padding:7px 14px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
+  .pp-fbtn:hover{border-color:#00b8ff;color:#fff}
+  .pp-fbtn.active{background:#0077e6;border-color:#00c2ff;color:#fff}
+  .pp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px;margin-top:12px}
+  .pp-card{background:#0c1420;border:1px solid #21324a;border-radius:10px;overflow:hidden;cursor:pointer;transition:border-color .15s,transform .15s;display:flex;flex-direction:column}
+  .pp-card:hover{border-color:#00c2ff;transform:translateY(-2px)}
+  .pp-card img{width:100%;aspect-ratio:16/10;object-fit:cover;display:block;background:#06090f}
+  .pp-card-cap{padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .pp-card-title{font-size:13.5px;font-weight:600;color:#eef4fc}
+  .pp-card-tag{font-size:11px;color:#00c2ff;border:1px solid #1e4b73;padding:2px 7px;border-radius:4px;white-space:nowrap}
+  .pp-notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px;margin-top:16px}
+  .pp-note{background:#0c1522;border:1px solid #22354f;border-radius:10px;padding:14px;font-size:13.5px;color:#c9d7ea}
+  .pp-note h3{margin:0 0 6px;font-size:14.5px;color:#fff}
+  .pp-lightbox{position:fixed;inset:0;background:rgba(3,6,11,.92);display:none;align-items:center;justify-content:center;z-index:9999;padding:24px}
+  .pp-lightbox.open{display:flex}
+  .pp-lb-inner{max-width:1280px;width:100%;text-align:center}
+  .pp-lb-inner img{max-width:100%;max-height:82vh;border:1px solid #2d557e;border-radius:8px;box-shadow:0 20px 60px rgba(0,0,0,.65)}
+  .pp-lb-bar{display:flex;justify-content:space-between;align-items:center;color:#e6eef8;margin-top:10px;font-size:14px;gap:12px}
+  .pp-lb-close{background:#1d2b40;color:#fff;border:1px solid #3c5980;border-radius:6px;padding:6px 14px;cursor:pointer;font-weight:600}
+  .pp-lb-close:hover{background:#2d4363}
+  nav.tabs a{white-space:nowrap}
 </style>
 </head>
 <body>
@@ -156,19 +181,22 @@
     <p class="sub">
       <strong>XDJ-RX3 (v1.20)</strong> &amp; <strong>XDJ-XZ (v1.26)</strong> ARM32 soft-float runtime
       for <strong>EngineX Prime 4</strong> — uruchamia rekordbox na sprzęcie Denon DJ z EngineX OS,
-      z wyborem <strong>EngineX OS / XDJ-RX3 / XDJ-XZ</strong> przez wtyczkę Dual Boot Switch 1.1.0.
+      z wyborem <strong>EngineX OS / XDJ-RX3 / XDJ-XZ</strong> przez wtyczkę Dual Boot Switch 1.2.0 (oraz zgodność z 1.1.0),
+      natywnymi modami <code>rx3-toolkit</code> (RX3) i <code>OpticMystic/XZ-Mods</code> (XZ) pod Linuxa Ubuntu/Debian.
     </p>
     <div class="badges">
       <span class="badge">Prime 4 (JC11)</span>
       <span class="badge">Prime GO (JP11)</span>
       <span class="badge">RK3288 · ARM32 soft-float</span>
-      <span class="badge green">dual-os-switch 1.1.0</span>
+      <span class="badge green">dual-os-switch 1.2.0</span>
+      <span class="badge">rx3-toolkit (RX3) · XZ-Mods (XZ)</span>
     </div>
   </div>
 </header>
 
 <nav class="tabs">
   <div class="wrap">
+    <a href="#openplatter">OpenPlatter v1.0.0</a>
     <a href="#emulator">Emulator &amp; Diagnoza</a>
     <a href="#architecture">Architecture</a>
     <a href="#firmware">Firmware &amp; Patcher</a>
@@ -180,6 +208,85 @@
 </nav>
 
 <main class="wrap">
+
+  <!-- ================= OPENPLATTER v1.0.0 SHOWCASE ================= -->
+  <section id="openplatter">
+    <h2>OpenPlatter v1.0.0 by DJPD66</h2>
+    <div class="pp-hero-box">
+      <p class="lead" style="margin:0">
+        Samodzielne, natywne oprogramowanie DJ w języku C (framebuffer 1280&times;800 @ 60 FPS) dla
+        <strong>Denon Prime 4 Gen 1 (JC11)</strong> uruchamiane obok Engine DJ i XDJ-XZ przez
+        <strong>EngineX Dual Boot Switch 1.2.1</strong>.
+        <br><strong>Wersja 1.0.0 &ndash; OpenPlatter by DJPD66</strong> &middot; <em>Inspirowane konsola Pioneer / AlphaTheta XDJ-AZ</em>
+      </p>
+      <div class="pp-hero-meta">
+        <span class="badge green">2-DECK &amp; 4-DECK</span>
+        <span class="badge">Multi-Touch · Pinch-to-Zoom</span>
+        <span class="badge">3-Band / RGB / Blue WF</span>
+        <span class="badge">Dark &amp; Light Theme</span>
+        <span class="badge">18 Beat FX (FX1/FX2 OLED L/R)</span>
+        <span class="badge">SINGLE/CONT · A.HOT CUE · E-LOOP</span>
+        <span class="badge">Shortcut + Smart Cue</span>
+        <span class="badge">Compressor &amp; Enhancer</span>
+        <span class="badge">Dual MIC 1 &amp; 2 · ZONE→Booth</span>
+        <span class="badge">HTTPS OTA: djpd.pl/openplatter</span>
+        <span class="badge">USB/SD Strictly RO</span>
+      </div>
+    </div>
+
+    <div class="pp-filters" id="pp-filters">
+      <button type="button" class="pp-fbtn active" data-cat="all">Wszystkie (20)</button>
+      <button type="button" class="pp-fbtn" data-cat="perform">Perform</button>
+      <button type="button" class="pp-fbtn" data-cat="browse">Browse</button>
+      <button type="button" class="pp-fbtn" data-cat="audio">Audio / Utility</button>
+      <button type="button" class="pp-fbtn" data-cat="system">System</button>
+    </div>
+
+    <div class="pp-grid" id="pp-gallery"></div>
+
+    <div class="pp-notes">
+      <div class="pp-note">
+        <h3>Co jest przetestowane tutaj (host/VPS)</h3>
+        Kod C kompiluje się lokalnie (<code>make -C openplatter host test</code>), przechodzi <strong>25 automatycznych testów jednostkowych</strong>
+        (zapis na nośniku <code>&lt;drive&gt;/openplatter/</code> z fallbackiem RO do <code>/data/openplatter/</code>,
+        inteligentne scalanie RB + Engine DJ + Serato <code>.crate</code> + VirtualDJ <code>database.xml</code> + tagi ID3v2/GEOB/FLAC,
+        język EN/PL, tryb <strong>SLIP 1:1 XDJ-AZ/RX3</strong> z Loop/Scratch/Pause/Censor, 18 Beat FX, Compressor GR, Limiter,
+        ścisła separacja 2-DECK / 4-DECK, gesty pinch-to-zoom i HTTPS OTA) oraz generuje wszystkie 23 zrzuty 1280&times;800.
+      </div>
+      <div class="pp-note">
+        <h3>Pamięć na nośnikach &amp; Serato / VirtualDJ</h3>
+        Biblioteki <code>Engine Library/</code>, <code>PIONEER/</code>, <code>_Serato_/</code> oraz <code>VirtualDJ/</code> pozostają
+        <strong>wyłącznie do odczytu (RO)</strong>. Analiza i historia grania OpenPlatter trafiają do osobnego folderu
+        <code>&lt;drive&gt;/openplatter/{cache,history}</code> (z bezpiecznym fallbackiem do <code>/data/openplatter/</code>
+        tylko gdy dysk jest zablokowany/RO). Tagi BPM/klucz/siatka/overview z Serato i VirtualDJ są odczytywane od razu
+        &mdash; analiza uzupełnia wyłącznie brakujące elementy.
+      </div>
+      <div class="pp-note">
+        <h3>Co wymaga VPS ARM32 i fizycznego Prime 4</h3>
+        Kompilacja binarki ARM32 (<code>make -C openplatter arm</code>), weryfikacja serwera PHP/SQLite3
+        (<code>update_server/update.php</code> pod <code>https://djpd.pl/openplatter/update.php</code>), test dźwięku ALSA,
+        ekranów OLED/jog, czułości gestów pinch na fizycznym ILI2117 oraz przycisku zasilania
+        (&lt;2s = reboot EngineX, &ge;2s = potwierdzenie wyłączenia) wymagają docelowego sprzętu.
+      </div>
+      <div class="pp-note">
+        <h3>Bezpieczeństwo nośników, SFTP i aktualizacji OTA</h3>
+        Karty SD i pendrive&rsquo;y USB są montowane wyłącznie <strong>read-only (ro)</strong> &mdash; zero zapisu na nośniki DJ.
+        Zdalny <strong>SFTP</strong> domyślnie używa trybu <code>ro</code> (hasło tylko w RAM), a klient OTA łączy się wyłącznie
+        przez <strong>HTTPS</strong> z <code>https://djpd.pl/openplatter/</code> i weryfikuje sumę SHA-256 paczek <code>.tar.gz</code>.
+      </div>
+    </div>
+  </section>
+
+  <!-- Lightbox Modal -->
+  <div class="pp-lightbox" id="pp-lightbox" role="dialog" aria-modal="true" aria-label="Podgląd zrzutu ekranu">
+    <div class="pp-lb-inner">
+      <img id="pp-lb-img" src="" alt="" />
+      <div class="pp-lb-bar">
+        <span id="pp-lb-cap"></span>
+        <button type="button" class="pp-lb-close" id="pp-lb-close">Zamknij (Esc)</button>
+      </div>
+    </div>
+  </div>
 
   <!-- ================= EMULATOR & DIAGNOSTICS ================= -->
   <section id="emulator">
@@ -308,6 +415,7 @@ echo "=== DFBDIG ==="; cat /tmp/dfbdig*.log /tmp/crash.log 2>&amp;1; \
 echo "=== SHIMS ==="; tail -n 20 /tmp/knobshim.log /tmp/fbshim-tsc.log /tmp/audioshim.log 2>&amp;1; \
 echo "=== RBP_LOG ==="; tail -n 50 /data/rbp-p.log 2&gt;&amp;1; \
 echo "=== EDB_LOG ==="; tail -n 25 /data/edb_d.log 2&gt;&amp;1; \
+echo "=== MODS ==="; ls -la /data/rx3-toolkit.off /data/xz-mods.off /data/enginex/rkb/assets/xzmods.conf 2&gt;&amp;1; tail -n 20 /tmp/rx3-toolkit.log /tmp/xz-mods.log 2&gt;&amp;1; \
 echo "=== ASSETS ==="; ls -la /data/enginex/rkb/assets 2&gt;&amp;1; \
 echo "=== FIXDEV ==="; grep -n "CHROOT=" /data/enginex/rkb/assets/fix-dev.sh 2&gt;&amp;1 || echo "OLD_FIXDEV"; \
 echo "=== JOURNAL ==="; journalctl -u enginex-rkb.service -n 60 --no-pager 2&gt;&amp;1</pre>
@@ -410,6 +518,7 @@ sudo ./install.sh extracted/ --target=all</pre>
         <tr><td>Power manager</td><td><code>0x121d9c</code> … <code>0x3871d0</code></td><td>guardy NULL-<code>this</code> (brak PM Pioneer)</td></tr>
         <tr><td>Waveform</td><td><code>0x24fc88</code>, <code>0x24fc8c</code></td><td>zawsze twórz/rysuj scrolling waveform</td></tr>
         <tr><td>Touch</td><td><code>0x2dc228</code> … <code>0x363794</code></td><td>caution gate, drag-scroll deadlock</td></tr>
+        <tr><td>RX3 Calibration</td><td><code>0x34f00c</code>, <code>0x34f018</code></td><td>NOP <code>updateFactor</code> w <code>Calibration::dataHandler</code> (zachowuje kalibrację ILI2117)</td></tr>
         <tr><td>Audio</td><td><code>0x3c665c</code></td><td>wymuś listę urządzeń RX3 na Rockchip</td></tr>
         <tr><td>udev</td><td><code>0x4dede4–4e0e78</code></td><td><code>/proc/udev_*</code> → <code>/tmp/udev_*</code></td></tr>
       </tbody>
@@ -433,9 +542,9 @@ patch -p1 &lt; tools/build-directfb/directfb-full.diff
     <table>
       <thead><tr><th>Shim</th><th>Zadanie</th></tr></thead>
       <tbody>
-        <tr><td><code>knobshim2.so</code></td><td>MIDI/SysEx Prime 4 i GO → keycody RX3; OLED FX, jog, tempo, mixer</td></tr>
-        <tr><td><code>audioshim.so</code></td><td>JUCE/ALSA → wielokanałowe ALSA (JC11 / XMOS), miks decków</td></tr>
-        <tr><td><code>fbshim-tsc.so</code></td><td>fbdev RGB565/RGB32 + rotation; evdev ILI2117 → protokół tsc2007</td></tr>
+        <tr><td><code>knobshim2.so</code></td><td>MIDI/SysEx Prime 4 i GO → keycody RX3/XZ; poprawione LEDy (SHIFT bez wycieku do TAG LIST na Prime 4, brak desyncu Shift+Sync/KeyLock/Vinyl/Slip, reset jog/bend po Load, resync padów po wyjściu z loopa, LED LINK, 1-właścicielski timer migania eject); 2-stanowy <code>SPLIT</code> (<code>OFF↔ON</code> bez <code>k_mastercue</code>) + debounce CUE/PFL</td></tr>
+        <tr><td><code>audioshim.so</code></td><td>JUCE/ALSA → wielokanałowe ALSA (JC11 / XMOS) z retry na short-write/<code>-EPIPE</code>; reset filtrów SVF Color FX na bypass; wspólny <code>/tmp/.dualboot_mixer</code> na <strong>RX3 i XZ</strong> z wygładzaniem ~4 ms (brak trzasków na CUE/SPLIT/knobach)</td></tr>
+        <tr><td><code>fbshim-tsc.so</code></td><td>fbdev RGB565/RGB32 + rotation; evdev ILI2117 → protokół tsc2007; obsługa dotyku paska HUD (w tym wiersz 4 przełącznika dysków)</td></tr>
         <tr><td><code>gpioshim.so</code></td><td>zastępcze GPIO/panel Pioneer</td></tr>
         <tr><td><code>crashcatch.so</code></td><td>diagnostyka sygnałów i crashy</td></tr>
         <tr><td><code>libdirectfb_fbdev-rot16.so</code></td><td>patched DirectFB fbdev (RGB16→32, rotacja)</td></tr>
@@ -472,10 +581,15 @@ patch -p1 &lt; tools/build-directfb/directfb-full.diff
         <tr><td><code>DFB_SCALE_MODE</code></td><td><code>fit</code></td><td>skalowanie powierzchni</td></tr>
         <tr><td><code>AUDIOSHIM_MIX_DECKS</code></td><td><code>auto</code></td><td>miks decków A/B na jednym urządzeniu</td></tr>
         <tr><td><code>USBWATCH_MODE</code></td><td><code>all</code></td><td>hotplug USB/SD/SATA</td></tr>
+        <tr><td><code>DUALBOOT_RX3_TOOLKIT</code>, <code>DUALBOOT_RX3_TOOLKIT_AUTO_FALLBACK</code></td><td><code>1</code> · <code>0</code></td><td><code>rx3toolkit.so</code> (<strong>tylko XDJ-RX3</strong>) i auto-fallback po crashu ≤ 8 s</td></tr>
+        <tr><td><code>DUALBOOT_XZ_MODS</code>, <code>DUALBOOT_XZ_MODS_AUTO_FALLBACK</code></td><td><code>1</code> · <code>0</code></td><td><code>xzmods.so</code> (<strong>tylko XDJ-XZ</strong>) i auto-fallback po crashu ≤ 8 s</td></tr>
         <tr><td><code>JOG_PPR</code>, <code>JOG_VERBOSE</code>, <code>TEMPO_VERBOSE</code></td><td>liczby</td><td>tuning jog/tempo i logowanie</td></tr>
       </tbody>
     </table>
-    <div class="note">Shimy mixerowe komunikują się przez <code>/tmp/.dualboot_mixer</code> (magic <code>"DBM1"</code>, <code>0x44424D31</code>).</div>
+    <div class="note">
+      Shimy mixerowe komunikują się przez <code>/tmp/.dualboot_mixer</code> (magic <code>"DBM1"</code>, <code>0x44424D31</code>) na <strong>obu modelach (XDJ-RX3 i XDJ-XZ)</strong>.
+      <strong>Uwaga dot. odsłuchu CUE na RX3:</strong> gdy szyna słuchawkowa <code>rbp</code> jest aktywna (<code>hp_live=1</code>), <code>audioshim.so</code> miksuje izolowany <code>g_hp_ring</code> z <code>cue_mix</code>/<code>cue_gain</code>/<code>split_cue</code>; przy ciszy w szynie HP wypisuje jednorazowe ostrzeżenie w logu (RX3 nie ma jeszcze zweryfikowanego osobnego keycode pre-fader PFL).
+    </div>
   </section>
 
   <!-- ================= TOUCH & MEMORY ================= -->
@@ -627,6 +741,13 @@ sh /data/usb-watch.sh status
 <span class="c"># Wyłączenie auto-analizy globalnie (przed startem):</span>
 DUALBOOTDENONENGINE_AUTO_ANALYZE=0 sh /data/usb-watch.sh start</pre>
 
+    <h3>Wielkie biblioteki (2 TB+), ochrona Engine DJ &amp; tryb hub2 (3+ nośniki)</h3>
+    <ul>
+      <li><strong>Streaming DeviceSQL (<code>eng2rb</code>):</strong> strumieniowy zapis stron 4 KB (<code>MAX_TRACKS = 2 000 000</code>), automatyczny tryb <em>Smart Playlists-Only</em> powyżej 25 000 utworów oraz podział wielkich playlist (<code>--playlist-chunk</code>, <code>--chunk-size</code>) dopasowany do 2 GB RAM w RK3288.</li>
+      <li><strong>Ochrona playlist Engine DJ:</strong> fizyczne dyski SATA, USB i karty SD są montowane ściśle w trybie <code>ro</code> (tylko do odczytu), dzięki czemu XDJ-RX3 / XDJ-XZ nie mogą uszkodzić bazy Denon po powrocie do EngineX OS.</li>
+      <li><strong>Więcej niż 2 dyski naraz (<code>hub2</code> na <code>usb2</code>):</strong> przy 1–2 nośnikach działa normalny montaż z pełnymi playlistami; przy <strong>3+ nośnikach</strong> (np. SATA + SD + porty USB) <code>usb1</code> dostaje główny dysk (priorytet Rekordbox → wewnętrzne SATA), a <code>usb2</code> udostępnia pozostałe nośniki read-only jako podfoldery (<code>SATA_*</code>, <code>SD_*</code>, <code>USB_*</code>) do przeglądania w <code>FOLDERS</code> i przełączania z wiersza 4 menu <code>[+]</code>.</li>
+    </ul>
+
     <h3>Mod <code>Tratosca/rx3-toolkit</code> (wyłącznie XDJ-RX3)</h3>
     <p>
       <code>install.sh</code> integruje <a href="https://github.com/Tratosca/rx3-toolkit" target="_blank" rel="noopener">Tratosca/rx3-toolkit</a>
@@ -650,7 +771,30 @@ sudo ./install.sh extracted/ --target=all --no-rx3-toolkit
 sudo ./install.sh extracted/ --target=rx3 --require-rx3-toolkit
 sudo ./install.sh extracted/ --target=rx3 --rx3-toolkit-src=/sciezka/rx3-toolkit</pre>
 
-    <h3>Przyciski ekranowe HUD — Eject &amp; Ustawienia (XDJ-RX3 i XDJ-XZ)</h3>
+    <h3>Mod <code>OpticMystic/XZ-Mods</code> / <code>xdj-xz-toolkit</code> (wyłącznie XDJ-XZ)</h3>
+    <p>
+      <code>install.sh</code> integruje <a href="https://github.com/OpticMystic/XZ-Mods" target="_blank" rel="noopener">OpticMystic/XZ-Mods</a>
+      przez otwarte źródła hooków <a href="https://github.com/OpticMystic/xdj-xz-toolkit" target="_blank" rel="noopener">OpticMystic/xdj-xz-toolkit</a> (MIT)
+      poprzez <code>scripts/build-xz-mods.sh</code> <strong>wyłącznie dla XDJ-XZ v1.26</strong> (na XDJ-RX3 jest zawsze pomijany i nigdy nie trafia do <code>LD_PRELOAD</code>).
+      Cała kompilacja działa <strong>natywnie na Linuxie (Ubuntu/Debian)</strong> — bez PowerShella, Windowsa i Dockera.
+    </p>
+    <ul>
+      <li><strong>Natywny build Linux + weryfikacja glibc 2.13:</strong> <code>build-xz-mods.sh</code> instaluje brakujące pakiety cross-build (<code>gcc-arm-linux-gnueabi</code>, <code>binutils-arm-linux-gnueabi</code>, <code>clang</code>, <code>lld</code>, <code>zlib1g-dev</code>, <code>pkg-config</code>), korzysta z cache DirectFB 1.4.0, odczytuje definicje <code>-D</code> i biblioteki <code>-l</code> ze skryptów upstream (<code>build_hook.ps1</code> / <code>Dockerfile.cross</code>) jako zwykły tekst, odfiltrowuje pliki z <code>main()</code>/testy i linkuje bezpośrednio przeciw <code>--xz-rootfs=$XZ_ROOTFS_READY</code> (flagi <code>-march=armv5t -mfloat-abi=soft -U_TIME_BITS -U_FILE_OFFSET_BITS -fno-builtin-bcmp</code> + kontrola <code>NEEDED</code>).</li>
+      <li><strong>Wybór modułów w <code>install.sh</code> (2 pytania):</strong> dla <code>--target=xz</code> lub <code>--target=all</code> w trybie interaktywnym wybierasz (1) stock XDJ-XZ vs XDJ-XZ + XZ-Mods oraz (2) moduły: <code>all</code>, <code>stems</code>, <code>themes</code>, <code>games</code> lub własna lista po przecinku. Wybór zapisywany jest w <code>assets/xzmods.conf</code>.</li>
+      <li><strong>Zero-write + auto-fallback:</strong> <code>launch.sh</code> ładuje <code>/usr/lib/xzmods.so</code> po shimach Prime 4 (<code>fbshim.so:audioshim.so:knobshim.so:xzmods.so</code>), podmontowuje wewnętrzny zapisywalny katalog <code>/data/xz-mods</code> i przekazuje <code>XZMODS_MODULES</code>/<code>XZMODS_STEMS</code>/<code>XZMODS_THEMES</code>/<code>XZMODS_GAMES</code>. Jeśli <code>rbp</code> wyjdzie błędem w pierwszych 8 s, zapisuje <code>/data/rbp-p-xzmods-crash.log</code> i automatycznie uruchamia stockowy XDJ-XZ.</li>
+      <li><strong>Uczciwa uwaga:</strong> <code>OpticMystic/XZ-Mods</code> to aplikacja desktopowa; otwarty kod hooków ARM leży w <code>OpticMystic/xdj-xz-toolkit</code>. Przy domyślnym <code>--optional</code> brak możliwości skompilowania hooka nigdy nie blokuje budowy samego XDJ-XZ.</li>
+    </ul>
+    <pre><span class="c"># Ręczne wyłączenie / włączenie XZ-Mods na Prime 4 (bez przeinstalowywania):</span>
+touch /data/xz-mods.off
+rm -f /data/xz-mods.off
+
+<span class="c"># Opcje budowania na Ubuntu/Debian VPS oraz podgląd planu kompilacji Linux:</span>
+sudo ./install.sh extracted/ --target=xz --xz-mods=stems,themes
+sudo ./install.sh extracted/ --target=all --no-xz-mods
+sudo ./install.sh extracted/ --target=xz --require-xz-mods --xz-mods-src=/sciezka/xdj-xz-toolkit
+bash scripts/build-xz-mods.sh --src=/sciezka/xdj-xz-toolkit --modules=stems --dry-run-plan</pre>
+
+    <h3>Przyciski ekranowe HUD — Eject, Przełącznik dysków &amp; Ustawienia (XDJ-RX3 i XDJ-XZ)</h3>
     <p>
       Na obu modelach — <strong>XDJ-RX3 (1280×800)</strong> i <strong>XDJ-XZ (800×480)</strong> — na samym środku górnego paska ekranu
       (dostępne także obok widoku nośników/<code>SOURCE</code>, bez nakładania się na przycisk <code>INFO</code>) wyświetlany jest kompaktowy, półprzezroczysty pasek przycisków:
@@ -659,6 +803,7 @@ sudo ./install.sh extracted/ --target=rx3 --rx3-toolkit-src=/sciezka/rx3-toolkit
       <li><strong>Stały górny pasek (tylko 2 duże przyciski):</strong> <strong><code>+</code></strong> (rozwijane menu) oraz <strong><code>SET</code></strong> (ikona trybika — otwiera natywne menu <strong>UTILITY / Ustawienia</strong> na <strong>XDJ-RX3 i XDJ-XZ</strong> przez <code>/tmp/dualboot_menu_req</code> → <code>knobshim2.c</code>).</li>
       <li><strong><code>+</code> → wiersz 2 (brakujące sekcje):</strong> <code>SRC</code> (<code>SOURCE</code>), <code>INFO</code>, <code>TAG</code> (Tag List), <code>LNK</code> (LINK), <code>RB</code> (Rekordbox MIDI) oraz <code>MIC</code> (przez <code>/tmp/dualboot_hud_cmd</code> → <code>knobshim2.c</code>).</li>
       <li><strong><code>+</code> → wiersz 3 (odmontowanie, widoczny tylko gdy nośnik jest podłączony):</strong> <code>USB1</code> / <code>SD1</code> / <code>USB2</code> / <code>SD2</code> (bezpieczne odmontowanie na <strong>2 kliknięcia</strong> w ciągu 4 s przez <code>/tmp/dualboot_eject_req</code>) oraz <code>INT</code> (ikona kłódki — dysk wewnętrzny SATA Prime 4 <strong>podwójnie zablokowany</strong> przed odmontowaniem, miga <code>LOCK</code>).</li>
+      <li><strong><code>+</code> → wiersz 4 (przełącznik dysków):</strong> widoczny przy wielu podłączonych nośnikach (np. w trybie <code>hub2</code> dla 3+ dysków) do szybkiego wyboru aktywnego źródła.</li>
     </ul>
     <pre><span class="c"># Konfiguracja paska HUD w /data/enginex/rkb/profile:</span>
 DUALBOOT_HUD=1                 <span class="c"># 0 = ukryj przyciski</span>
@@ -735,9 +880,9 @@ ssh root@&lt;IP_KONSOLI&gt; 'sh /data/fix-on-deck.sh'</pre>
 ├── deploy/                   paczki dla Prime 4 (rkb + rootfs)
 ├── mods/dual-os-switch/      źródła wtyczki (Go + QML)
 ├── keys/                     tu wrzucasz aes256.key (nie commitowany)
-├── scripts/                  buildery (w tym build-rx3-toolkit.sh) i skrypty deckowe
+├── scripts/                  buildery (build-rx3-toolkit.sh, build-xz-mods.sh) i skrypty deckowe
 │   └── shims/                LD_PRELOAD shims + statyczny eng2rb (C)
-├── tests/                    testy kontraktu modelu, rx3-toolkit i eng2rb
+├── tests/                    testy kontraktu modelu, rx3-toolkit, xz-mods i eng2rb
 └── tools/                    rx3dec, patch-rbp, build-directfb</pre>
 
     <div class="warn">
@@ -751,7 +896,7 @@ ssh root@&lt;IP_KONSOLI&gt; 'sh /data/fix-on-deck.sh'</pre>
 
 <footer>
   <div class="wrap">
-    DualBoot Engine Prime4 — EngineX / XDJ-RX3 / XDJ-XZ · dual-os-switch 1.1.0 / 1.2.0 ·
+    DualBoot Engine Prime4 — EngineX / XDJ-RX3 / XDJ-XZ · dual-os-switch 1.2.0 / 1.1.0 · rx3-toolkit (RX3) · OpticMystic/XZ-Mods (XZ) ·
     Pioneer DJ, rekordbox, XDJ-RX3, XDJ-XZ są znakami towarowymi ich właścicieli; Denon DJ, Prime, Engine OS — inMusic Brands, Inc.
   </div>
 </footer>
@@ -1095,6 +1240,8 @@ ssh root@&lt;IP_KONSOLI&gt; 'sh /data/fix-on-deck.sh'</pre>
     { re: /\^M|bad interpreter|syntax error.*unexpected/i, cls: 'err', title: 'Błędne znaki końca linii CRLF (Windows)', fix: 'Przekonwertuj skrypty na LF: tr -d "\\r" < launch.sh > launch.sh.tmp && mv launch.sh.tmp launch.sh && chmod 0755 launch.sh.' },
     { re: /must be owned by root|must not be group- or world-writable|not a symlink/i, cls: 'err', title: 'Naruszenie kontraktu uprawnień dual-os-helper', fix: 'Uruchom: chown -R 0:0 /data/enginex/rkb && chmod 0755 /data/enginex/rkb /data/enginex/rkb/launch.sh /data/enginex/rkb/stop.sh.' },
     { re: /SIGSEGV|exited with code=139|exited during startup/i, cls: 'warn', title: 'Wczesny crash procesu rbp', fix: 'Sprawdź końcówkę /data/rbp-p.log, /tmp/dfbdig.log, /tmp/crash.log i /tmp/audioshim.log — najczęstsza przyczyna to błąd DirectFBCreate(), zajęte ALSA/fb0 lub brak węzłów /dev.' },
+    { re: /xz-mods.*falling back|rbp-p-xzmods-crash\.log/i, cls: 'warn', title: 'Auto-fallback z OpticMystic/XZ-Mods do stockowego XDJ-XZ', fix: 'Sprawdź /data/rbp-p-xzmods-crash.log i /tmp/xz-mods.log. Aby wyłączyć tymczasowo: touch /data/xz-mods.off (lub DUALBOOT_XZ_MODS=0 w profile).' },
+    { re: /rx3-toolkit.*falling back|rbp-p-rx3toolkit-crash\.log/i, cls: 'warn', title: 'Auto-fallback z Tratosca/rx3-toolkit do stockowego XDJ-RX3', fix: 'Sprawdź /data/rbp-p-rx3toolkit-crash.log i /tmp/rx3-toolkit.log. Aby wyłączyć tymczasowo: touch /data/rx3-toolkit.off (lub DUALBOOT_RX3_TOOLKIT=0 w profile).' },
     { re: /user_space_rtc_init:\s*Permission denied/i, cls: 'ok', title: 'Nieszkodliwy komunikat: user_space_rtc_init', fix: 'To normalne — /dev/mem jest celowo zablokowany przez fix-dev.sh dla bezpieczeństwa i nie powoduje fallbacku.' }
   ];
 
@@ -1134,6 +1281,85 @@ ssh root@&lt;IP_KONSOLI&gt; 'sh /data/fix-on-deck.sh'</pre>
   });
 
   renderStage();
+
+  /* OpenPlatter v1.0.0 Gallery & Lightbox */
+  var ppShots = [
+    { file: 'boot.png',         title: 'Boot Splash · OpenPlatter v1.0.0',       cat: 'system',  tag: 'BOOT' },
+    { file: 'slip.png',         title: 'SLIP Mode 1:1 XDJ-AZ/RX3 (D1 aktywny)', cat: 'perform', tag: 'SLIP' },
+    { file: 'perf.png',         title: 'Perform 2-Deck (Dark · 3-Band WF)',     cat: 'perform', tag: '2-DECK' },
+    { file: 'perf_rgb.png',     title: 'Perform 2-Deck (Dark · RGB WF)',        cat: 'perform', tag: 'RGB WF' },
+    { file: 'perf_light.png',   title: 'Perform 2-Deck (Light · 3-Band WF)',    cat: 'perform', tag: 'LIGHT' },
+    { file: 'perf_blue.png',    title: 'Perform 2-Deck (Blue WF · XDJ-AZ)',     cat: 'perform', tag: 'BLUE WF' },
+    { file: 'perf4.png',        title: 'Perform 4-Deck Stacked (Prime 4)',      cat: 'perform', tag: '4-DECK' },
+    { file: 'playlists.png',    title: 'Playlisty: RB+EDJ · Serato · VDJ',      cat: 'browse',  tag: 'MERGE' },
+    { file: 'browse.png',       title: 'Browse 2-Deck (LD 1/2 · 2 podglądy)',   cat: 'browse',  tag: '2-DECK' },
+    { file: 'browse4.png',      title: 'Browse 4-Deck (LD 1..4 · 4 podglądy)',  cat: 'browse',  tag: '4-DECK' },
+    { file: 'browse_light.png', title: 'Browse Light (Inline WF · Camelot)',    cat: 'browse',  tag: 'LIGHT' },
+    { file: 'shortcut.png',     title: 'Shortcut · Playlist Bank & Gesty',      cat: 'perform', tag: 'SHORTCUT' },
+    { file: 'grid.png',         title: 'Beat Grid Editor (On-Device)',          cat: 'perform', tag: 'GRID' },
+    { file: 'mixer.png',        title: 'Utility · Mixer & Limiter Settings',    cat: 'audio',   tag: 'MIXER' },
+    { file: 'audio.png',        title: 'Audio · Compressor & Enhancer (GR)',    cat: 'audio',   tag: 'AUDIO' },
+    { file: 'deck.png',         title: 'Deck Options · Smart Cue & Beat Jump',  cat: 'audio',   tag: 'DECK' },
+    { file: 'mic.png',          title: 'Dual MIC 1 & 2 · Talkover & Echo',      cat: 'audio',   tag: 'MIC 1/2' },
+    { file: 'display_pl.png',   title: 'Ustawienia · Język EN / Polski',        cat: 'system',  tag: 'EN / PL' },
+    { file: 'drives.png',       title: 'Storage Manager (openplatter/ + RO)',   cat: 'system',  tag: 'DRIVES' },
+    { file: 'sftp.png',         title: 'SFTP Remote Drive (Read-Only Default)', cat: 'system',  tag: 'SFTP' },
+    { file: 'midi.png',         title: 'Rekordbox 5/6/7 PC/MIDI Profiles',      cat: 'system',  tag: 'PC/MIDI' },
+    { file: 'power.png',        title: 'Rear Power Button Modal (>=2s Hold)',   cat: 'system',  tag: 'POWER' },
+    { file: 'about.png',        title: 'About · Wersja 1.0.0 by DJPD66',          cat: 'system',  tag: 'ABOUT' }
+  ];
+
+  var ppGrid = document.getElementById('pp-gallery');
+  var ppLb = document.getElementById('pp-lightbox');
+  var ppLbImg = document.getElementById('pp-lb-img');
+  var ppLbCap = document.getElementById('pp-lb-cap');
+
+  function renderGallery(cat) {
+    if (!ppGrid) return;
+    ppGrid.textContent = '';
+    ppShots.filter(function (s) { return cat === 'all' || s.cat === cat; }).forEach(function (s) {
+      var card = document.createElement('div');
+      card.className = 'pp-card';
+      var img = document.createElement('img');
+      img.src = '/screenshots/' + s.file;
+      img.alt = s.title;
+      img.loading = 'lazy';
+      var cap = document.createElement('div');
+      cap.className = 'pp-card-cap';
+      var tt = document.createElement('span');
+      tt.className = 'pp-card-title';
+      tt.textContent = s.title;
+      var tg = document.createElement('span');
+      tg.className = 'pp-card-tag';
+      tg.textContent = s.tag;
+      cap.appendChild(tt);
+      cap.appendChild(tg);
+      card.appendChild(img);
+      card.appendChild(cap);
+      card.addEventListener('click', function () {
+        ppLbImg.src = '/screenshots/' + s.file;
+        ppLbImg.alt = s.title;
+        ppLbCap.textContent = s.title + ' — OpenPlatter v1.0.0 by DJPD66 (1280×800)';
+        ppLb.classList.add('open');
+      });
+      ppGrid.appendChild(card);
+    });
+  }
+
+  document.querySelectorAll('#pp-filters .pp-fbtn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      document.querySelectorAll('#pp-filters .pp-fbtn').forEach(function (b) { b.classList.remove('active'); });
+      btn.classList.add('active');
+      renderGallery(btn.getAttribute('data-cat'));
+    });
+  });
+
+  function closeLb() { if (ppLb) ppLb.classList.remove('open'); }
+  document.getElementById('pp-lb-close').addEventListener('click', closeLb);
+  ppLb.addEventListener('click', function (e) { if (e.target === ppLb) closeLb(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeLb(); });
+
+  renderGallery('all');
 })();
 </script>
 </body>

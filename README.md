@@ -30,13 +30,17 @@ Supported targets:
 | Touchscreen | Working | ILI2117 evdev input translated to the RX3 touch protocol |
 | Hardware controls | Working | Buttons, knobs, faders and jog wheels on Prime 4 / Prime GO |
 | USB / SD media | Working | Dual-slot USB + Prime 4 SD/SDHC/SDXC mount & safe eject (`usb-watch.sh eject sd`) on both XDJ-RX3 and XDJ-XZ |
-| Waveforms & auto-analysis (`eng2rb`) | Working | Zero-dependency static C analyzer for loose WAV/AIFF/FLAC/MP3/M4A (150 Hz mono/RGB/3-band `PWV3`–`PWV7`, `PQTZ` beatgrid with LAME delay compensation) |
-| Engine DJ playlists (`m.db`) | Working | Strictly read-only import & automatic merge alongside Rekordbox in a zero-write RAM/local shadow overlay |
-| Audio | Working | 44.1 kHz, master and headphone outputs; multi-channel ALSA / XMOS |
+| Waveforms & auto-analysis (`eng2rb`) | Working | Zero-dependency static C analyzer (WAV/AIFF/FLAC/MP3/M4A, 150 Hz `PWV3`–`PWV7`, `PQTZ`); streaming 4 KB DeviceSQL writer (`MAX_TRACKS = 2,000,000`), Smart Playlists-Only auto-mode above 25k tracks, playlist chunking |
+| Engine DJ playlists (`m.db`) | Working | Strictly read-only import & `ro` mount protection (never alters Engine DJ playlists); automatic merge alongside Rekordbox in a zero-write shadow overlay |
+| Multi-drive hub (`hub2` on `usb2`) | Working | 1–2 drives mount normally with full playlists; 3+ drives (internal SATA + SD + USB) expose extra drives read-only as subfolders under `usb2` + Row 4 Drive Switcher in the `[+]` HUD |
+| Audio, Headphone CUE & SPLIT | Working | 44.1 kHz multi-channel ALSA / XMOS with `-EPIPE`/short-write retry; shared `/tmp/.dualboot_mixer` on both RX3 & XZ; strict 2-state `SPLIT` cue (`OFF` ↔ `ON`), rising-edge debounce, ~4 ms click-free smoothing, Color FX SVF bypass reset |
+| Hardware LEDs & buttons | Working | Fixed Global `SHIFT` vs `TAG LIST` leak on Prime 4, `Shift+Sync/KeyLock/Vinyl/Slip` LED desync, jog/bend reset on Load, loop-exit pad resync, `LINK` LED feedback, single-owner eject blink timer |
 | Beat FX / Sound Color FX | Working | Prime 4 control and display integration |
-| Prime 4 (JC11) build target | Working | Ubuntu build pipeline |
-| Dual Boot Switch 1.2.0 | Working | EngineX OS / XDJ-RX3 / XDJ-XZ selection |
-| `rx3-toolkit` mod (optional) | XDJ-RX3 only | Builds `Tratosca/rx3-toolkit` (`librx3_core.so` → `rx3toolkit.so`) with `clang`+`lld`; preloaded after Prime 4 shims with auto-fallback; **never loaded on XDJ-XZ** |
+| XDJ-RX3 touch calibration patch | Working | NOPs `updateFactor` (`0x34F00C` / `0x34F018`) in `Calibration::dataHandler` so Pioneer calibration preserves ILI2117 touch accuracy |
+| Prime 4 (JC11) build target | Working | Native Ubuntu/Debian Linux build pipeline |
+| Dual Boot Switch 1.2.0 | Working | EngineX OS / XDJ-RX3 / XDJ-XZ selection (1.1.0 remains compatible on `test-482-prime4`) |
+| `rx3-toolkit` mod (optional) | XDJ-RX3 only | Builds `Tratosca/rx3-toolkit` (`librx3_core.so` → `rx3toolkit.so`) with `clang`+`lld`; preloaded after Prime 4 shims with 8 s auto-fallback; **never loaded on XDJ-XZ** |
+| `XZ-Mods` / `xdj-xz-toolkit` (optional) | XDJ-XZ only | Native Ubuntu/Debian Linux builder (`scripts/build-xz-mods.sh`, no PowerShell/Docker) for `OpticMystic/xdj-xz-toolkit` with module selection (`stems`, `themes`, `games`), `xzmods.conf`, `/data/xz-mods` & 8 s auto-fallback; **never loaded on XDJ-RX3** |
 
 “Working” describes the current project test status; hardware and firmware combinations may still behave differently. See [Known limitations and safety](#known-limitations-and-safety).
 
@@ -166,6 +170,14 @@ Notes:
 | `--skip-key` | Skip GPL/key extraction and build. |
 | `--key-only` | Skip firmware download and build; extract AES key(s) only. |
 | `--force-key` | Re-download GPL archives even if a key file already exists. |
+| `--with-rx3-toolkit` / `--no-rx3-toolkit` | Enable or skip `Tratosca/rx3-toolkit` (**XDJ-RX3 only**). |
+| `--require-rx3-toolkit` | Fail build if `rx3-toolkit` cannot be compiled (default: warn & continue). |
+| `--rx3-toolkit-src=DIR` | Use an existing local `Tratosca/rx3-toolkit` checkout. |
+| `--with-xz-mods` / `--no-xz-mods` | Enable or skip `OpticMystic/XZ-Mods` / `xdj-xz-toolkit` (**XDJ-XZ only**). |
+| `--xz-mods=LIST` | Select XDJ-XZ modules: `stems`, `themes`, `games`, `all`, or `none` (default: `all`). |
+| `--require-xz-mods` | Fail build if `XZ-Mods` cannot be compiled (default: warn & continue). |
+| `--xz-mods-src=DIR` | Use an existing local `OpticMystic/xdj-xz-toolkit` checkout. |
+| `--clean-build` | Clean stale build outputs (`.cache/directfb-build*`, `deploy/`, `DOWGRANIA/`). |
 | `--keep-gpl-tmp` | Keep temporary GPL extraction files in the output directory. |
 | `-h`, `--help` | Print the script's usage information. |
 
@@ -237,10 +249,11 @@ go test -race ./...
 cd -
 sh tests/test-launch-model.sh
 sh tests/test-rx3-toolkit.sh
+sh tests/test-xz-mods.sh
 sh tests/test-eng2rb.sh
 ```
 
-The smoke tests check the launcher hand-off, XDJ-RX3-only `rx3-toolkit` gating/fallback contract, `eng2rb` audio analysis, Engine DJ `m.db` read-only import, DeviceSQL `export.pdb` / `ANLZ0000.{DAT,EXT,2EX}` output, and dual-library safety invariants without requiring a physical deck. They do not replace testing on the target hardware.
+The smoke tests check the launcher hand-off, XDJ-RX3-only `rx3-toolkit` and XDJ-XZ-only `XZ-Mods` gating/fallback/native-Linux-plan contracts, `eng2rb` audio analysis, Engine DJ `m.db` read-only import, DeviceSQL `export.pdb` / `ANLZ0000.{DAT,EXT,2EX}` output, and dual-library safety invariants without requiring a physical deck. They do not replace testing on the target hardware.
 
 ---
 
@@ -271,6 +284,12 @@ sh /data/usb-watch.sh eject sd
 
 If an audio track is currently open on the drive, `eng2rb` defers the `rbp` mount refresh until playback stops.
 
+### Large libraries (2 TB+), read-only Engine DJ protection & 3+ drives
+
+- **Streaming DeviceSQL writer:** `eng2rb` streams 4 KB pages with `MAX_TRACKS = 2,000,000`, automatically switches to **Smart Playlists-Only** mode above `25,000` tracks, and supports playlist chunking (`--playlist-chunk`, `--chunk-size`) to stay lightweight on the Prime 4's 2 GB RAM RK3288.
+- **Strict read-only (`ro`) safety:** physical SATA, USB and SD drives are mounted read-only under XDJ-RX3 / XDJ-XZ so Pioneer firmware cannot corrupt your Engine DJ playlists when returning to EngineX OS.
+- **Multi-drive `hub2` on `usb2`:** Pioneer firmware natively provides 2 slots (`usb1`, `usb2`). With 1–2 drives connected they mount directly with full playlists; with **3+ drives** (e.g., internal SATA + SD + front/rear USB), `usb1` gets the primary Rekordbox → internal SATA drive with playlists, while `usb2` exposes remaining drives read-only as subfolders (`SATA_*`, `SD_*`, `USB_*`) for browsing via `FOLDERS` and switching via Row 4 of the `[+]` HUD drawer.
+
 ---
 
 ## Optional `Tratosca/rx3-toolkit` mod (XDJ-RX3 only)
@@ -285,6 +304,17 @@ If an audio track is currently open on the drive, `eng2rb` defers the `rbp` moun
 
 ---
 
+## Optional `OpticMystic/XZ-Mods` / `xdj-xz-toolkit` (XDJ-XZ only)
+
+`install.sh` integrates [`OpticMystic/XZ-Mods`](https://github.com/OpticMystic/XZ-Mods) via its open-source MIT companion device toolkit [`OpticMystic/xdj-xz-toolkit`](https://github.com/OpticMystic/xdj-xz-toolkit) (`scripts/build-xz-mods.sh`) **strictly for XDJ-XZ v1.26** — it is never copied into or preloaded inside the XDJ-RX3 runtime.
+
+- **Native Ubuntu/Debian Linux build (no PowerShell, no Docker):** `scripts/build-xz-mods.sh` installs missing cross-build deps (`gcc-arm-linux-gnueabi`, `binutils-arm-linux-gnueabi`, `clang`, `lld`, `zlib1g-dev`, `pkg-config`), reuses `.cache/directfb-1.4.0`, extracts `-D` defines and `-l` flags from upstream `build_hook.ps1` / `Dockerfile.cross` as plain text, filters out `main()`/test files, and compiles with `-march=armv5t -mfloat-abi=soft -U_TIME_BITS -U_FILE_OFFSET_BITS -fno-builtin-bcmp` against `--xz-rootfs=$XZ_ROOTFS_READY` (glibc ≤ 2.13, `NEEDED` verified).
+- **Interactive 2-step prompt in `install.sh`:** for `--target=xz` or `--target=all` on a TTY, `install.sh` asks (1) stock XDJ-XZ vs XDJ-XZ + XZ-Mods and (2) which modules to enable (`all`, `stems`, `themes`, `games`, or a custom comma-separated list). CLI equivalents: `--with-xz-mods`, `--no-xz-mods`, `--xz-mods=stems,themes`, `--require-xz-mods`, `--xz-mods-src=DIR`.
+- **Dry-run build plan:** inspect discovered sources and flags without compiling using `bash scripts/build-xz-mods.sh --src=/path/to/xdj-xz-toolkit --modules=stems --dry-run-plan`.
+- **Runtime isolation & gig-safe fallback:** `launch.sh` saves module flags in `assets/xzmods.conf`, exports `XZMODS_PLATFORM=prime4`, `XZMODS_RUNTIME=/data/xz-mods`, and `XZMODS_MODULES`/`XZMODS_STEMS`/`XZMODS_THEMES`/`XZMODS_GAMES`, bind-mounts internal writable `/data/xz-mods` (zero writes to USB/SD), and loads `/usr/lib/xzmods.so` **after** `fbshim.so:audioshim.so:knobshim.so`. Disable anytime with `touch /data/xz-mods.off` or `DUALBOOT_XZ_MODS=0` in `/data/enginex/rkb/profile`. Early exit (≤ 8 s) saves `/data/rbp-p-xzmods-crash.log` and automatically relaunches stock XDJ-XZ.
+
+---
+
 ## On-screen HUD buttons (XDJ-RX3 & XDJ-XZ)
 
 Both **XDJ-RX3 (`1280×800`)** and **XDJ-XZ (`800×480`)** render a compact, well-spaced translucent pill bar centered at the top edge (`scripts/shims/dualboot_hud.h`, injected inline into DirectFB `fbdev_rotate_primary` and hit-tested in `fbshim-tsc.c`):
@@ -294,6 +324,7 @@ Both **XDJ-RX3 (`1280×800`)** and **XDJ-XZ (`800×480`)** render a compact, wel
 - **`+` (expanded drawer — Row 3, when media is mounted)**:
   - **`USB1` / `SD1` / `USB2` / `SD2`** (removable media): **2-tap safe eject** (first tap arms amber `EJ?` for 4 s; second tap requests safe unmount via `/tmp/dualboot_eject_req`; tapping outside cancels).
   - **`INT` (padlock icon)**: Engine Prime 4 internal SATA drive — **double-locked** against accidental unmount (refused in both `fbshim-tsc.c` and `usb-watch.sh`, flashes amber `LOCK`).
+- **`+` (expanded drawer — Row 4, Drive Switcher)**: shown when multiple drives are connected so you can quickly switch active media slots without leaving the deck UI.
 - Configure in `/data/enginex/rkb/profile`: `DUALBOOT_HUD=1` (`0` to hide) and `DUALBOOT_HUD_POS=top-center` (`top-center`, `top-right`, `top-left`, or `bottom-right`).
 
 ---

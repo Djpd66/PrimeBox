@@ -26,6 +26,8 @@ app.get('/download/dual-os-switch-1.2.0.tar.gz', (_req, res) => {
   });
 });
 
+app.use('/screenshots', express.static(path.join(__dirname, 'public', 'screenshots')));
+
 app.get(['/', '/index.html'], (_req, res) => {
   res.sendFile(indexPath);
 });

@@ -213,6 +213,7 @@ static int  g_opened_ak = 0;
 static int  g_scale_fit = 1;
 static int  g_model_inited = 0;
 static int  g_touch_verbose = 0;
+static int  g_xz_swipe = 1; /* XDJ-XZ vertical swipe-to-scroll (TOUCH_XZ_SWIPE=0 disables) */
 
 /* Optional calibration overrides for XDJ-XZ / XDJ-RX3 ADC space (from rbp defaultFactor) */
 static int  g_xz_ak_minx = 824, g_xz_ak_spanx = 3208, g_xz_ak_miny = 925, g_xz_ak_spany = 3056;
@@ -409,6 +410,11 @@ static void init_touch_geometry(void)
     if (env_iy && db_atoi(env_iy)) g_touch_inv_y = 1;
     const char *env_vb = getenv("TOUCH_VERBOSE");
     if (env_vb && db_atoi(env_vb)) g_touch_verbose = 1;
+    const char *env_sw = getenv("TOUCH_XZ_SWIPE");
+    if (env_sw && *env_sw)
+        g_xz_swipe = (db_atoi(env_sw) != 0);
+    else
+        g_xz_swipe = 1;
 
     g_xz_ak_minx   = env_int_default("TOUCH_CALIB_MIN_X", g_xz_ak_minx);
     g_xz_ak_spanx  = env_int_default("TOUCH_CALIB_SPAN_X", g_xz_ak_spanx);
@@ -703,6 +709,15 @@ static void hud_write_req(const char *path, const char *payload)
     }
 }
 
+static void hud_append_cmd(const char *payload)
+{
+    int fd = real_openat(AT_FDCWD, DB_HUD_CMD_REQ_PATH, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd >= 0) {
+        (void)real_write(fd, payload, strlen(payload));
+        real_close(fd);
+    }
+}
+
 /* Returns 1 if touch-down at logical (sx, sy) hit an on-screen HUD button and
  * must be swallowed before reaching rbp. Works on both XDJ-RX3 and XDJ-XZ. */
 static int hud_handle_touch_down(int sx, int sy)
@@ -720,19 +735,21 @@ static int hud_handle_touch_down(int sx, int sy)
     int hit = db_hud_hit_test(sx, sy, btns, n);
 
     if (hit == DB_HUD_BTN_NONE) {
-        /* Any tap outside cancels a pending 2-tap eject confirmation or closes the drawer */
-        if (st.armed_slot != 0 || st.drawer_open) {
+        /* Any tap outside cancels a pending 2-tap eject confirmation or closes drawer/mounts (keeps nav_open). */
+        if (st.armed_slot != 0 || st.drawer_open || st.mounts_open) {
             st.armed_slot = 0;
             st.armed_until_ms = 0;
             st.drawer_open = 0;
+            st.mounts_open = 0;
             db_hud_write_ui_state(&st);
-            tlog("hud: outside tap cleared armed eject / closed drawer\n");
+            tlog("hud: outside tap closed drawer/mounts or cleared armed eject\n");
         }
         return 0;
     }
 
     if (hit == DB_HUD_BTN_DRAWER) {
         st.drawer_open = st.drawer_open ? 0 : 1;
+        st.mounts_open = 0;
         st.armed_slot = 0;
         st.armed_until_ms = 0;
         db_hud_write_ui_state(&st);
@@ -741,9 +758,21 @@ static int hud_handle_touch_down(int sx, int sy)
         return 1;
     }
 
+    if (hit == DB_HUD_BTN_MOUNTS) {
+        st.mounts_open = st.mounts_open ? 0 : 1;
+        st.drawer_open = 0;
+        st.armed_slot = 0;
+        st.armed_until_ms = 0;
+        db_hud_write_ui_state(&st);
+        tlog("hud: mounts panel %s (model=%s, ndrives=%d)\n",
+             st.mounts_open ? "opened" : "closed", g_is_xz ? "xz" : "rx3", st.ndrives);
+        return 1;
+    }
+
     if (hit == DB_HUD_BTN_SETTINGS) {
         hud_write_req(DB_HUD_MENU_REQ_PATH, "open\n");
         st.drawer_open = 0;
+        st.mounts_open = 0;
         st.armed_slot = 0;
         st.armed_until_ms = 0;
         st.menu_flash = 1;
@@ -751,6 +780,43 @@ static int hud_handle_touch_down(int sx, int sy)
         db_hud_write_ui_state(&st);
         tlog("hud: settings button tapped (%d,%d) model=%s -> %s\n",
              sx, sy, g_is_xz ? "xz" : "rx3", DB_HUD_MENU_REQ_PATH);
+        return 1;
+    }
+
+    if (hit == DB_HUD_BTN_NAV_TOGGLE) {
+        st.nav_open = st.nav_open ? 0 : 1;
+        st.drawer_open = 0;
+        st.mounts_open = 0;
+        st.armed_slot = 0;
+        st.armed_until_ms = 0;
+        db_hud_write_ui_state(&st);
+        tlog("hud: touch nav bar %s (model=%s)\n",
+             st.nav_open ? "opened" : "closed", g_is_xz ? "xz" : "rx3");
+        return 1;
+    }
+
+    if (hit == DB_HUD_BTN_NAV_BACK || hit == DB_HUD_BTN_NAV_UP ||
+        hit == DB_HUD_BTN_NAV_DOWN || hit == DB_HUD_BTN_NAV_OK) {
+        const char *cmd = NULL;
+        switch (hit) {
+        case DB_HUD_BTN_NAV_BACK: cmd = "back\n"; break;
+        case DB_HUD_BTN_NAV_UP:   cmd = "scroll:-1\n"; break;
+        case DB_HUD_BTN_NAV_DOWN: cmd = "scroll:+1\n"; break;
+        case DB_HUD_BTN_NAV_OK:   cmd = "sel\n"; break;
+        default: break;
+        }
+        if (cmd)
+            hud_append_cmd(cmd);
+        return 1;
+    }
+
+    if (hit == DB_HUD_BTN_REMOUNT) {
+        hud_write_req(DB_HUD_EJECT_REQ_PATH, "remount\n");
+        st.mounts_open = 0;
+        st.armed_slot = 0;
+        st.armed_until_ms = 0;
+        db_hud_write_ui_state(&st);
+        tlog("hud: requested remount from MOUNTS panel\n");
         return 1;
     }
 
@@ -766,7 +832,7 @@ static int hud_handle_touch_down(int sx, int sy)
         default: break;
         }
         if (cmd) {
-            hud_write_req(DB_HUD_CMD_REQ_PATH, cmd);
+            hud_append_cmd(cmd);
             tlog("hud: section command %s (model=%s)\n",
                  cmd, g_is_xz ? "xz" : "rx3");
         }
@@ -781,7 +847,8 @@ static int hud_handle_touch_down(int sx, int sy)
         int idx = hit - DB_HUD_BTN_DRV0;
         if (idx >= 0 && idx < st.ndrives && st.drv_dev[idx][0]) {
             if (st.drv_slot[idx] == 1 || st.drv_slot[idx] == 2) {
-                tlog("hud: drive %s (%s) already active on slot %d\n",
+                hud_append_cmd((st.drv_slot[idx] == 2) ? "browse_usb2\n" : "browse_usb1\n");
+                tlog("hud: drive %s (%s) active on slot %d -> auto-browse\n",
                      st.drv_lbl[idx], st.drv_dev[idx], st.drv_slot[idx]);
             } else {
                 char payload[48];
@@ -792,9 +859,56 @@ static int hud_handle_touch_down(int sx, int sy)
             }
         }
         st.drawer_open = 0;
+        st.mounts_open = 0;
         st.armed_slot = 0;
         st.armed_until_ms = 0;
         db_hud_write_ui_state(&st);
+        return 1;
+    }
+
+    if (hit >= DB_HUD_BTN_DRV_ACT0 && hit < DB_HUD_BTN_DRV_ACT0 + DB_HUD_MAX_DRIVES) {
+        int idx = hit - DB_HUD_BTN_DRV_ACT0;
+        if (idx >= 0 && idx < st.ndrives && st.drv_dev[idx][0]) {
+            int slot = st.drv_slot[idx];
+            int is_int = (st.drv_kind[idx] == 2);
+            if (is_int) {
+                st.armed_slot = 0;
+                st.armed_until_ms = 0;
+                st.locked_slot = (slot == 1 || slot == 2) ? slot : 1;
+                st.locked_until_ms = now + DB_HUD_FLASH_MS;
+                db_hud_write_ui_state(&st);
+                tlog("hud: REFUSED unmount of internal Engine Prime 4 drive %s\n", st.drv_dev[idx]);
+                return 1;
+            }
+            if (slot == 1 || slot == 2) {
+                if (st.armed_slot == slot && st.armed_until_ms > now) {
+                    hud_write_req(DB_HUD_EJECT_REQ_PATH, (slot == 2) ? "2\n" : "1\n");
+                    st.mounts_open = 0;
+                    st.armed_slot = 0;
+                    st.armed_until_ms = 0;
+                    db_hud_write_ui_state(&st);
+                    tlog("hud: confirmed safe unmount of removable slot %d (%s)\n", slot, st.drv_dev[idx]);
+                } else {
+                    st.armed_slot = slot;
+                    st.armed_until_ms = now + DB_HUD_ARM_MS;
+                    st.locked_slot = 0;
+                    st.locked_until_ms = 0;
+                    db_hud_write_ui_state(&st);
+                    tlog("hud: armed safe unmount of removable slot %d (%s, tap again within 4s)\n", slot, st.drv_dev[idx]);
+                }
+                return 1;
+            }
+            /* Waiting/hub drive -> MOUNT (promote to full-playlist slot + usb-watch auto-browses) */
+            char payload[48];
+            snprintf(payload, sizeof(payload), "swap %s\n", st.drv_dev[idx]);
+            hud_write_req(DB_HUD_EJECT_REQ_PATH, payload);
+            st.mounts_open = 0;
+            st.drawer_open = 0;
+            st.armed_slot = 0;
+            st.armed_until_ms = 0;
+            db_hud_write_ui_state(&st);
+            tlog("hud: MOUNT requested for %s (%s)\n", st.drv_lbl[idx], st.drv_dev[idx]);
+        }
         return 1;
     }
 
@@ -814,6 +928,7 @@ static int hud_handle_touch_down(int sx, int sy)
         if (st.armed_slot == slot && st.armed_until_ms > now) {
             hud_write_req(DB_HUD_EJECT_REQ_PATH, (slot == 2) ? "2\n" : "1\n");
             st.drawer_open = 0;
+            st.mounts_open = 0;
             st.armed_slot = 0;
             st.armed_until_ms = 0;
             db_hud_write_ui_state(&st);
@@ -874,6 +989,8 @@ static void *reader_thread(void *arg)
     int last_flag = 0, last_x = 0, last_y = 0;
     int hud_swallow = 0;
     int hold_frames = 0;
+    int swipe_eligible = 0, swipe_active = 0;
+    int swipe_start_sx = 0, swipe_start_sy = 0, swipe_anchor_sy = 0;
     unsigned long long last_push_ms = 0;
     int diag_events = 0;
     int diag_errs = 0;
@@ -1024,6 +1141,8 @@ static void *reader_thread(void *arg)
                 int lx, ly, sx, sy;
                 transform_ex(rx, ry, &lx, &ly, &sx, &sy);
                 if (cur_flag && last_flag <= 0) {
+                    swipe_active = 0;
+                    swipe_eligible = 0;
                     if (hud_handle_touch_down(sx, sy)) {
                         hud_swallow = 1;
                         hold_frames = 0;
@@ -1033,16 +1152,74 @@ static void *reader_thread(void *arg)
                         break;
                     }
                     hud_swallow = 0;
+                    if (g_is_xz && g_xz_swipe && sy >= 58 && sy <= (g_log_h - 38)) {
+                        swipe_eligible = 1;
+                        swipe_start_sx = sx;
+                        swipe_start_sy = sy;
+                        swipe_anchor_sy = sy;
+                    }
                 }
                 if (hud_swallow) {
                     if (!cur_flag) {
                         hud_swallow = 0;
                         hold_frames = 0;
                         last_flag = 0;
+                        swipe_active = 0;
+                        swipe_eligible = 0;
                     }
                     break;
                 }
+                if (swipe_active) {
+                    if (!cur_flag) {
+                        swipe_active = 0;
+                        swipe_eligible = 0;
+                        hold_frames = 0;
+                        last_flag = 0;
+                        break;
+                    }
+                    int dy_step = sy - swipe_anchor_sy;
+                    const int step_px = 26;
+                    while (dy_step <= -step_px) {
+                        /* Finger dragged UP -> scroll DOWN list */
+                        hud_append_cmd("scroll:+1\n");
+                        swipe_anchor_sy -= step_px;
+                        dy_step = sy - swipe_anchor_sy;
+                    }
+                    while (dy_step >= step_px) {
+                        /* Finger dragged DOWN -> scroll UP list */
+                        hud_append_cmd("scroll:-1\n");
+                        swipe_anchor_sy += step_px;
+                        dy_step = sy - swipe_anchor_sy;
+                    }
+                    break;
+                }
+                if (cur_flag && last_flag > 0 && swipe_eligible) {
+                    int dx_tot = sx - swipe_start_sx;
+                    int dy_tot = sy - swipe_start_sy;
+                    int adx = (dx_tot < 0) ? -dx_tot : dx_tot;
+                    int ady = (dy_tot < 0) ? -dy_tot : dy_tot;
+                    if (ady >= 22 && ady * 2 > adx * 3) {
+                        /* Vertical browse swipe detected: cancel pending rbp tap press cleanly */
+                        swipe_active = 1;
+                        swipe_eligible = 0;
+                        push_touch(0, last_x, last_y);
+                        usleep(4000);
+                        push_touch(0, last_x, last_y);
+                        if (dy_tot < 0)
+                            hud_append_cmd("scroll:+1\n");
+                        else
+                            hud_append_cmd("scroll:-1\n");
+                        swipe_anchor_sy = sy;
+                        if (g_touch_verbose)
+                            tlog("touch: XZ vertical swipe engaged at (%d,%d) dy=%d\n", sx, sy, dy_tot);
+                        break;
+                    } else if (adx >= 22) {
+                        /* Horizontal drag (waveform / slider) -> keep 100% native to rbp */
+                        swipe_eligible = 0;
+                    }
+                }
                 if (cur_flag != last_flag || (cur_flag && (lx != last_x || ly != last_y))) {
+                    unsigned long long now_ms = db_monotonic_ms();
                     if (cur_flag && last_flag <= 0) {
                         /* Touch down: emit 3 frames spaced by 6ms so TouchAdValueHysteresis
                          * (which drops initial frame(s) after idle) reliably accepts quick taps. */
@@ -1059,14 +1236,23 @@ static void *reader_thread(void *arg)
                         usleep(4000);
                         push_touch(0, lx, ly);
                         hold_frames = 0;
+                        swipe_eligible = 0;
+                        swipe_active = 0;
                     } else {
+                        /* Throttle capacitive 120-240Hz drag reports to ~60Hz so resistive
+                         * ak4187/tsc2007 pipe never lags behind finger. */
+                        if (now_ms >= last_push_ms && (now_ms - last_push_ms) < 16ULL) {
+                            last_x = lx;
+                            last_y = ly;
+                            break;
+                        }
                         push_touch(cur_flag, lx, ly);
                         if (cur_flag)
-                            last_push_ms = db_monotonic_ms();
+                            last_push_ms = now_ms;
                     }
                     if (g_touch_verbose || cur_flag != last_flag) {
-                        tlog("touch: raw=(%d,%d) flag=%d -> out=(%d,%d)\n",
-                             rx, ry, cur_flag, lx, ly);
+                        tlog("touch: proto=%s raw=(%d,%d) screen=(%d,%d) flag=%d -> out=(%d,%d)\n",
+                             g_opened_ak ? "ak4187" : "tsc2007", rx, ry, sx, sy, cur_flag, lx, ly);
                     }
                     last_flag = cur_flag;
                     last_x = lx;

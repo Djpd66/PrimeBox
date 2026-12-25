@@ -33,12 +33,16 @@ MODEL_FILE="${ENGINEX_RKB_MODEL_FILE:-/run/enginex/rkb-model}"
 if [ "$DUALBOOT_MODEL" = "auto" ] && [ -f "$MODEL_FILE" ] && [ ! -L "$MODEL_FILE" ]; then
     REQ_MODEL=$(tr -d ' \t\r\n' < "$MODEL_FILE" 2>/dev/null || true)
     case "$REQ_MODEL" in
-        rx3|xz) DUALBOOT_MODEL="$REQ_MODEL" ;;
+        rx3|xz|openplatter) DUALBOOT_MODEL="$REQ_MODEL" ;;
     esac
 fi
 if [ "$DUALBOOT_MODEL" = "auto" ]; then
     if [ -x /data/xz-run/lib/ld-linux.so.3 ]; then
         DUALBOOT_MODEL="xz"
+    elif [ -x /data/rbx3-run/lib/ld-linux.so.3 ]; then
+        DUALBOOT_MODEL="rx3"
+    elif [ -x "$RKB_DIR/assets/openplatter" ] || [ -x /data/openplatter/openplatter ]; then
+        DUALBOOT_MODEL="openplatter"
     else
         DUALBOOT_MODEL="rx3"
     fi
@@ -49,6 +53,22 @@ export DUALBOOT_MODEL
 if [ "${DUALBOOT_MODEL_RESOLVE_ONLY:-0}" = "1" ]; then
     echo "$DUALBOOT_MODEL"
     exit 0
+fi
+
+if [ "$DUALBOOT_MODEL" = "openplatter" ]; then
+    PP_BIN="$(pick_asset openplatter)"
+    [ -x "$PP_BIN" ] || PP_BIN="/data/openplatter/openplatter"
+    if [ ! -x "$PP_BIN" ]; then
+        echo "[dualboot-enginex] ERROR: missing executable openplatter binary ($PP_BIN)" >&2
+        exit 1
+    fi
+    if [ "${ENGINEX_RKB_MANAGED:-0}" != "1" ]; then
+        systemctl stop engine.service 2>/dev/null || true
+    fi
+    systemctl stop edisksd.service 2>/dev/null || true
+    mkdir -p /data/openplatter/cache 2>/dev/null || true
+    echo "[dualboot-enginex] starting native OpenPlatter v1.0.0 by DJPD66 ($PP_BIN)"
+    DFB_ROTATE="${DFB_ROTATE:-none}" exec "$PP_BIN" >/data/openplatter.log 2>&1
 fi
 
 if [ "$DUALBOOT_MODEL" = "xz" ]; then

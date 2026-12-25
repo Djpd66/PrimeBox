@@ -30,8 +30,9 @@ type runtimeModel struct {
 // knownModels is the allow-list of model ids and their default display names.
 // Ids match DUALBOOT_MODEL values understood by the runtime scripts.
 var knownModels = map[string]string{
-	"rx3": "XDJ-RX3",
-	"xz":  "XDJ-XZ",
+	"rx3":         "XDJ-RX3",
+	"xz":          "XDJ-XZ",
+	"openplatter": "OpenPlatter",
 }
 
 // normalizeModelID returns the canonical id, or "" when the id is unknown.
@@ -157,6 +158,16 @@ func detectRuntimeModels() []runtimeModel {
 		fi, err := os.Stat(filepath.Join(dir, "lib", "ld-linux.so.3"))
 		if err == nil && fi.Mode().IsRegular() {
 			out = append(out, runtimeModel{ID: cand.id, Name: cand.name})
+		}
+	}
+	ppBins := []string{
+		envOr("DUALBOOT_OPENPLATTER_BIN", "/data/enginex/rkb/assets/openplatter"),
+		"/data/openplatter/openplatter",
+	}
+	for _, p := range ppBins {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && (fi.Mode()&0111) != 0 {
+			out = append(out, runtimeModel{ID: "openplatter", Name: "OpenPlatter"})
+			break
 		}
 	}
 	return out

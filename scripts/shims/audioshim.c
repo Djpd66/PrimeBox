@@ -66,6 +66,8 @@ typedef long snd_pcm_sframes_t;
 
 #define SND_PCM_STREAM_PLAYBACK 0
 #define SND_PCM_STREAM_CAPTURE  1
+#define SND_PCM_NONBLOCK        1
+#define SND_PCM_ASYNC           2
 #define SND_PCM_ACCESS_RW_INTERLEAVED 3
 #define SND_PCM_FORMAT_S16_LE   2
 #define SND_PCM_FORMAT_S24_LE   6
@@ -114,6 +116,11 @@ static float g_d2_ring[D2_RING_FRAMES * 2];
 static volatile uint32_t g_d2_wpos = 0;
 static volatile uint32_t g_d2_rpos = 0;
 static int g_d2_prebuf_done = 0;
+static float g_d2_last_l = 0.0f;
+static float g_d2_last_r = 0.0f;
+static unsigned long g_d2_underrun_count = 0;
+static unsigned long g_d2_drop_count = 0;
+static int g_msb24_override = -1; /* -1=auto, 0=LSB24, 1=MSB24 */
 
 #define HP_RING_FRAMES 8192 /* power of two */
 static float g_hp_ring[HP_RING_FRAMES * 2];
@@ -124,6 +131,9 @@ static volatile uint64_t g_hp_last_nonzero_ms = 0;
 static unsigned long g_hp_calls = 0;
 static unsigned long g_hp_nonzero_run = 0;
 static unsigned long g_xrun_count = 0;
+static unsigned long g_eagain_count = 0;
+static unsigned long g_write_err_count = 0;
+static long g_last_write_err = 0;
 
 struct deck_dsp {
     float lp_l, lp_r;
@@ -132,6 +142,17 @@ struct deck_dsp {
     float svf_bp[2];
 };
 static struct deck_dsp g_dsp[2];
+
+struct strip_gains {
+    float tr;
+    float gl, gm, gh;
+    float fg;
+    int   eq_unity;
+    int   col_active;
+    int   col_is_hp;
+    float col_f;
+    float col_q;
+};
 
 /* Click-free headphone / CUE / SPLIT smoothing envelopes (~4 ms at 44.1 kHz) */
 static float g_pfl_env[2]  = { 0.0f, 0.0f };
@@ -159,6 +180,7 @@ static int (*real_snd_pcm_sw_params_set_start_threshold)(snd_pcm_t *, snd_pcm_sw
 static int (*real_snd_pcm_sw_params_set_stop_threshold)(snd_pcm_t *, snd_pcm_sw_params_t *, snd_pcm_uframes_t) = NULL;
 static int (*real_snd_pcm_sw_params)(snd_pcm_t *, snd_pcm_sw_params_t *) = NULL;
 static int (*real_snd_pcm_prepare)(snd_pcm_t *) = NULL;
+static int (*real_snd_pcm_resume)(snd_pcm_t *) = NULL;
 static snd_pcm_sframes_t (*real_snd_pcm_writei)(snd_pcm_t *, const void *, snd_pcm_uframes_t) = NULL;
 
 /* Control interface types */
@@ -200,6 +222,13 @@ static void discover_alsa_device(void)
     } else {
         const char *m = getenv("DUALBOOT_MODEL");
         g_mix_decks = (m && strcasecmp(m, "xz") == 0) ? 1 : 0;
+    }
+
+    const char *env_msb = getenv("AUDIOSHIM_MSB24");
+    if (env_msb && *env_msb && strcasecmp(env_msb, "auto") != 0) {
+        g_msb24_override = (db_atoi(env_msb) != 0) ? 1 : 0;
+    } else {
+        g_msb24_override = -1;
     }
 
     const char *env_dev = getenv("AUDIOSHIM_DEV");
@@ -303,6 +332,7 @@ static void init_real_alsa(void)
     real_snd_pcm_sw_params_set_stop_threshold = dlsym(lib, "snd_pcm_sw_params_set_stop_threshold");
     real_snd_pcm_sw_params = dlsym(lib, "snd_pcm_sw_params");
     real_snd_pcm_prepare = dlsym(lib, "snd_pcm_prepare");
+    real_snd_pcm_resume = dlsym(lib, "snd_pcm_resume");
     real_snd_pcm_writei = dlsym(lib, "snd_pcm_writei");
     real_snd_ctl_open = dlsym(lib, "snd_ctl_open");
     real_snd_ctl_close = dlsym(lib, "snd_ctl_close");
@@ -351,7 +381,8 @@ int snd_pcm_open(snd_pcm_t **pcm, const char *name, int stream, int mode)
         if (g_playback_open_count == 0) {
             /* Output 0: Master -> Real discovered hw device */
             if (!g_real_playback && real_snd_pcm_open) {
-                int real_mode = mode & ~2; /* mask out SND_PCM_NONBLOCK so hardware paces audio clock */
+                /* Clear BOTH SND_PCM_NONBLOCK (0x1) and SND_PCM_ASYNC (0x2) so ALSA hardware clock paces writei cleanly */
+                int real_mode = mode & ~(SND_PCM_NONBLOCK | SND_PCM_ASYNC);
                 int err = real_snd_pcm_open(&g_real_playback, g_alsa_dev, SND_PCM_STREAM_PLAYBACK, real_mode);
                 alog("audioshim: opened real %s for Master (mode=%d->%d), res=%d handle=%p\n",
                      g_alsa_dev, mode, real_mode, err, g_real_playback);
@@ -372,7 +403,8 @@ int snd_pcm_open(snd_pcm_t **pcm, const char *name, int stream, int mode)
                 alog("audioshim: mapped Deck 2 playback device for software mix\n");
                 g_d2_wpos = g_d2_rpos = 0;
                 g_d2_prebuf_done = 0;
-                g_d2_msb24 = 0;
+                g_d2_last_l = g_d2_last_r = 0.0f;
+                g_d2_msb24 = (g_msb24_override == 1) ? 1 : 0;
                 g_d2_channels = 2;
                 *pcm = (snd_pcm_t *)&g_h_deck2;
             } else {
@@ -446,13 +478,13 @@ int snd_pcm_hw_params_set_format(snd_pcm_t *pcm, snd_pcm_hw_params_t *params, in
     alog("audioshim: set_format req=%d (pcm=%p)\n", format, pcm);
     if (pcm == g_real_playback) {
         g_rbp_format = format;
-        g_rbp_msb24 = 0;
+        g_rbp_msb24 = (g_msb24_override == 1) ? 1 : 0;
     } else if (pcm == (snd_pcm_t *)&g_h_deck2) {
         g_d2_format = format;
-        g_d2_msb24 = 0;
+        g_d2_msb24 = (g_msb24_override == 1) ? 1 : 0;
     } else if (pcm == (snd_pcm_t *)&g_h_hp) {
         g_hp_format = format;
-        g_hp_msb24 = 0;
+        g_hp_msb24 = (g_msb24_override == 1) ? 1 : 0;
     }
 
     if (is_real(pcm) && real_snd_pcm_hw_params_set_format) {
@@ -556,9 +588,11 @@ int snd_pcm_hw_params_set_period_size_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *
         int d = dir ? *dir : 0;
         int err = real_snd_pcm_hw_params_set_period_size_near(g_real_playback, params, &hw_p, &d);
         if (err == 0) g_hw_period = hw_p;
+        if (val) *val = hw_p;
         alog("audioshim: real set_period_size_near res=%d req=%lu hw_period=%lu\n", err, req, hw_p);
         return err;
     }
+    if (val && pcm == (snd_pcm_t *)&g_h_deck2 && g_hw_period > 0) *val = g_hw_period;
     return 0;
 }
 
@@ -568,7 +602,7 @@ int snd_pcm_hw_params_set_periods_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *para
     unsigned int req = val ? *val : 4;
     alog("audioshim: set_periods_near req=%u\n", req);
     if (is_real(pcm) && real_snd_pcm_hw_params_set_periods_near) {
-        unsigned int min_ps = 4;
+        unsigned int min_ps = g_mix_decks ? 6 : 4;
         const char *env_min_ps = getenv("AUDIOSHIM_MIN_PERIODS");
         if (env_min_ps && db_atoi(env_min_ps) >= 2)
             min_ps = (unsigned int)db_atoi(env_min_ps);
@@ -576,9 +610,11 @@ int snd_pcm_hw_params_set_periods_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *para
         int d = dir ? *dir : 0;
         int err = real_snd_pcm_hw_params_set_periods_near(g_real_playback, params, &hw_ps, &d);
         if (err == 0) g_hw_periods = hw_ps;
+        if (val) *val = hw_ps;
         alog("audioshim: real set_periods_near res=%d req=%u hw_periods=%u\n", err, req, hw_ps);
         return err;
     }
+    if (val && pcm == (snd_pcm_t *)&g_h_deck2 && g_hw_periods > 0) *val = g_hw_periods;
     return 0;
 }
 
@@ -716,7 +752,11 @@ int snd_pcm_link(snd_pcm_t *pcm1, snd_pcm_t *pcm2)
  * (branching per-sample causes a +48 dB / 256x explosion on every quiet sample). */
 static void detect_stream_msb24(const void *buf, snd_pcm_uframes_t frames, int src_ch, int fmt, int *is_msb24)
 {
-    if (fmt != SND_PCM_FORMAT_S24_LE || !is_msb24 || *is_msb24)
+    if (fmt != SND_PCM_FORMAT_S24_LE || !is_msb24)
+        return;
+    if (g_msb24_override == 0) { *is_msb24 = 0; return; }
+    if (g_msb24_override == 1) { *is_msb24 = 1; return; }
+    if (*is_msb24)
         return;
     const int32_t *p32 = (const int32_t *)buf;
     snd_pcm_uframes_t total = frames * (snd_pcm_uframes_t)src_ch;
@@ -822,78 +862,108 @@ static inline float xfader_gain(uint8_t xf, uint8_t assign)
     return t * (0.5f + 0.5f * t);
 }
 
-static void process_strip(int deck_idx, uint8_t strip_idx,
-                          const struct dualboot_mixer_state *st,
-                          float in_l, float in_r,
-                          float a_low, float a_high,
-                          float *pre_l, float *pre_r,
-                          float *post_l, float *post_r)
+static void compute_strip_gains(struct strip_gains *g, uint8_t strip_idx,
+                                const struct dualboot_mixer_state *st)
 {
-    struct deck_dsp *d = &g_dsp[deck_idx];
-    float tr = trim_curve(st->trim[strip_idx]);
-    float xl = in_l * tr;
-    float xr = in_r * tr;
+    uint8_t eq_l = st->eq_l[strip_idx];
+    uint8_t eq_m = st->eq_m[strip_idx];
+    uint8_t eq_h = st->eq_h[strip_idx];
+    g->tr = trim_curve(st->trim[strip_idx]);
+    g->gl = eq_curve(eq_l);
+    g->gm = eq_curve(eq_m);
+    g->gh = eq_curve(eq_h);
+    g->eq_unity = (eq_l == 64 && eq_m == 64 && eq_h == 64);
+    g->fg = fader_curve(st->fader[strip_idx]) *
+            xfader_gain(st->xfader, st->xf_assign[strip_idx]);
 
-    /* 1st-order Linkwitz-style 3-band split: low + mid + high == x identically at unity */
-    d->lp_l += a_low * (xl - d->lp_l);
-    d->lp_r += a_low * (xr - d->lp_r);
-    d->hp_l += a_high * (xl - d->hp_l);
-    d->hp_r += a_high * (xr - d->hp_r);
-
-    float low_l = d->lp_l, mid_l = d->hp_l - d->lp_l, hi_l = xl - d->hp_l;
-    float low_r = d->lp_r, mid_r = d->hp_r - d->lp_r, hi_r = xr - d->hp_r;
-
-    float gl = eq_curve(st->eq_l[strip_idx]);
-    float gm = eq_curve(st->eq_m[strip_idx]);
-    float gh = eq_curve(st->eq_h[strip_idx]);
-
-    float eq_ol = low_l * gl + mid_l * gm + hi_l * gh;
-    float eq_or = low_r * gl + mid_r * gm + hi_r * gh;
-
-    /* Color / Sweep SVF Filter */
-    float col_l = eq_ol;
-    float col_r = eq_or;
     int col_raw = (int)st->color[strip_idx] - 64;
     if (st->cfx_on && (col_raw < -2 || col_raw > 2)) {
         float t = (float)col_raw * (1.0f / 63.0f);
+        float q = (st->cfx_idx == 2) ? 0.55f : 0.72f;
+        g->col_active = 1;
+        g->col_q = q;
         if (t < 0.0f) {
             float u = 1.0f + t; /* 1 down to 0 */
-            float f = 0.025f + (u * u) * 0.70f;
-            float q = (st->cfx_idx == 2) ? 0.50f : 0.72f;
-            float hp0 = eq_ol - d->svf_lp[0] - q * d->svf_bp[0];
-            d->svf_bp[0] += f * hp0;
-            d->svf_lp[0] += f * d->svf_bp[0];
-            float hp1 = eq_or - d->svf_lp[1] - q * d->svf_bp[1];
-            d->svf_bp[1] += f * hp1;
-            d->svf_lp[1] += f * d->svf_bp[1];
-            col_l = d->svf_lp[0];
-            col_r = d->svf_lp[1];
+            float f = 0.025f + (u * u) * 0.475f;
+            if (f > 0.50f) f = 0.50f;
+            g->col_is_hp = 0;
+            g->col_f = f;
         } else {
-            float f = 0.012f + (t * t) * 0.58f;
-            float q = (st->cfx_idx == 2) ? 0.50f : 0.72f;
-            float hp0 = eq_ol - d->svf_lp[0] - q * d->svf_bp[0];
-            d->svf_bp[0] += f * hp0;
-            d->svf_lp[0] += f * d->svf_bp[0];
-            float hp1 = eq_or - d->svf_lp[1] - q * d->svf_bp[1];
-            d->svf_bp[1] += f * hp1;
-            d->svf_lp[1] += f * d->svf_bp[1];
-            col_l = hp0;
-            col_r = hp1;
+            float f = 0.012f + (t * t) * 0.488f;
+            if (f > 0.50f) f = 0.50f;
+            g->col_is_hp = 1;
+            g->col_f = f;
         }
     } else {
-        d->svf_lp[0] = 0.0f;
-        d->svf_lp[1] = 0.0f;
-        d->svf_bp[0] = 0.0f;
-        d->svf_bp[1] = 0.0f;
+        g->col_active = 0;
+        g->col_is_hp = 0;
+        g->col_f = 0.0f;
+        g->col_q = 0.72f;
+    }
+}
+
+static inline float svf_sanitize(float x)
+{
+    /* Flush NaN/Inf/extreme blowup or tiny denormals on ARM32 soft-float */
+    if (!(x >= -4.0f && x <= 4.0f))
+        return 0.0f;
+    if (x > -1e-18f && x < 1e-18f)
+        return 0.0f;
+    return x;
+}
+
+static inline void process_strip_fast(int deck_idx,
+                                      const struct strip_gains *g,
+                                      float in_l, float in_r,
+                                      float a_low, float a_high,
+                                      float *pre_l, float *pre_r,
+                                      float *post_l, float *post_r)
+{
+    struct deck_dsp *d = &g_dsp[deck_idx];
+    float xl = in_l * g->tr;
+    float xr = in_r * g->tr;
+    float eq_ol = xl;
+    float eq_or = xr;
+
+    if (!g->eq_unity) {
+        /* 1st-order Linkwitz-style 3-band split: low + mid + high == x identically at unity */
+        d->lp_l = svf_sanitize(d->lp_l + a_low * (xl - d->lp_l));
+        d->lp_r = svf_sanitize(d->lp_r + a_low * (xr - d->lp_r));
+        d->hp_l = svf_sanitize(d->hp_l + a_high * (xl - d->hp_l));
+        d->hp_r = svf_sanitize(d->hp_r + a_high * (xr - d->hp_r));
+
+        float low_l = d->lp_l, mid_l = d->hp_l - d->lp_l, hi_l = xl - d->hp_l;
+        float low_r = d->lp_r, mid_r = d->hp_r - d->lp_r, hi_r = xr - d->hp_r;
+
+        eq_ol = low_l * g->gl + mid_l * g->gm + hi_l * g->gh;
+        eq_or = low_r * g->gl + mid_r * g->gm + hi_r * g->gh;
+    } else {
+        d->lp_l = d->lp_r = 0.0f;
+        d->hp_l = d->hp_r = 0.0f;
+    }
+
+    float col_l = eq_ol;
+    float col_r = eq_or;
+    if (g->col_active) {
+        float f = g->col_f;
+        float q = g->col_q;
+        float hp0 = eq_ol - d->svf_lp[0] - q * d->svf_bp[0];
+        d->svf_bp[0] = svf_sanitize(d->svf_bp[0] + f * hp0);
+        d->svf_lp[0] = svf_sanitize(d->svf_lp[0] + f * d->svf_bp[0]);
+        float hp1 = eq_or - d->svf_lp[1] - q * d->svf_bp[1];
+        d->svf_bp[1] = svf_sanitize(d->svf_bp[1] + f * hp1);
+        d->svf_lp[1] = svf_sanitize(d->svf_lp[1] + f * d->svf_bp[1]);
+        col_l = g->col_is_hp ? svf_sanitize(hp0) : d->svf_lp[0];
+        col_r = g->col_is_hp ? svf_sanitize(hp1) : d->svf_lp[1];
+    } else {
+        d->svf_lp[0] = d->svf_lp[1] = 0.0f;
+        d->svf_bp[0] = d->svf_bp[1] = 0.0f;
     }
 
     *pre_l = col_l;
     *pre_r = col_r;
-
-    float fg = fader_curve(st->fader[strip_idx]) *
-               xfader_gain(st->xfader, st->xf_assign[strip_idx]);
-    *post_l = col_l * fg;
-    *post_r = col_r * fg;
+    *post_l = col_l * g->fg;
+    *post_r = col_r * g->fg;
 }
 
 snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer, snd_pcm_uframes_t size)
@@ -915,8 +985,20 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer, snd_pcm_ufr
         detect_stream_msb24(buffer, size, src_ch, g_d2_format, &g_d2_msb24);
         uint32_t wp = g_d2_wpos;
         uint32_t rp = g_d2_rpos;
-        uint32_t avail = D2_RING_FRAMES - (wp - rp);
+        uint32_t filled = wp - rp;
+        /* Soft backpressure when Deck 2 runs ahead of Deck 1's hardware clock */
+        if (filled > (D2_RING_FRAMES * 6) / 10) {
+            unsigned int rate = (g_hw_rate >= 8000) ? g_hw_rate : 44100;
+            unsigned int wait_us = (unsigned int)(((uint64_t)size * 500000ULL) / rate);
+            if (wait_us > 4000) wait_us = 4000;
+            if (wait_us < 250)  wait_us = 250;
+            usleep(wait_us);
+            rp = g_d2_rpos;
+            filled = wp - rp;
+        }
+        uint32_t avail = (filled < D2_RING_FRAMES) ? (D2_RING_FRAMES - filled) : 0;
         snd_pcm_uframes_t n = (size < avail) ? size : avail;
+        if (n < size) g_d2_drop_count++;
         for (snd_pcm_uframes_t i = 0; i < n; i++) {
             uint32_t idx = (wp + i) & (D2_RING_FRAMES - 1);
             g_d2_ring[idx * 2 + 0] = pcm_read_norm_stream(buffer, i * src_ch + 0, g_d2_format, g_d2_msb24);
@@ -979,11 +1061,20 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer, snd_pcm_ufr
     } else {
         dualboot_mixer_init_defaults(&st);
     }
+    if (g_hw_format == SND_PCM_FORMAT_S16_LE)
+        memset(g_mix_buf16, 0, (size_t)size * (size_t)ch * sizeof(int16_t));
+    else
+        memset(g_mix_buf, 0, (size_t)size * (size_t)ch * sizeof(int32_t));
+
     if (g_mix_decks && g_mixer) {
         uint8_t s0 = (st.left_strip < 4) ? st.left_strip : 0;
         uint8_t s1 = (st.right_strip < 4) ? st.right_strip : 1;
         float a_low  = (g_hw_rate >= 47000) ? 0.036f : 0.039f;
         float a_high = (g_hw_rate >= 47000) ? 0.310f : 0.330f;
+
+        struct strip_gains g0, g1;
+        compute_strip_gains(&g0, s0, &st);
+        compute_strip_gains(&g1, s1, &st);
 
         float tgt_mix   = (float)st.cue_mix * (1.0f / 127.0f);
         float tgt_gain  = (float)st.cue_gain * (1.25f / 127.0f);
@@ -999,6 +1090,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer, snd_pcm_ufr
         if (g_d2_prebuf_done) {
             if (d2_avail == 0) {
                 g_d2_prebuf_done = 0;
+                g_d2_underrun_count++;
             } else {
                 d2_ready = 1;
             }
@@ -1016,22 +1108,37 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer, snd_pcm_ufr
                 uint32_t ridx = (rp + i) & (D2_RING_FRAMES - 1);
                 d2_l = g_d2_ring[ridx * 2 + 0];
                 d2_r = g_d2_ring[ridx * 2 + 1];
+                g_d2_last_l = d2_l;
+                g_d2_last_r = d2_r;
                 d2_used++;
+            } else {
+                /* Smooth exponential decay toward 0 instead of hard zero cutout clicks */
+                g_d2_last_l *= 0.985f;
+                g_d2_last_r *= 0.985f;
+                if (g_d2_last_l > -1e-5f && g_d2_last_l < 1e-5f) g_d2_last_l = 0.0f;
+                if (g_d2_last_r > -1e-5f && g_d2_last_r < 1e-5f) g_d2_last_r = 0.0f;
+                d2_l = g_d2_last_l;
+                d2_r = g_d2_last_r;
             }
 
             float pre1_l, pre1_r, post1_l, post1_r;
             float pre2_l, pre2_r, post2_l, post2_r;
-            process_strip(0, s0, &st, d1_l, d1_r, a_low, a_high, &pre1_l, &pre1_r, &post1_l, &post1_r);
-            process_strip(1, s1, &st, d2_l, d2_r, a_low, a_high, &pre2_l, &pre2_r, &post2_l, &post2_r);
+            process_strip_fast(0, &g0, d1_l, d1_r, a_low, a_high, &pre1_l, &pre1_r, &post1_l, &post1_r);
+            process_strip_fast(1, &g1, d2_l, d2_r, a_low, a_high, &pre2_l, &pre2_r, &post2_l, &post2_r);
 
             float ml = soft_limit(post1_l + post2_l);
             float mr = soft_limit(post1_r + post2_r);
 
-            g_pfl_env[0]  += cue_alpha * (tgt_pfl0  - g_pfl_env[0]);
-            g_pfl_env[1]  += cue_alpha * (tgt_pfl1  - g_pfl_env[1]);
-            g_split_env   += cue_alpha * (tgt_split - g_split_env);
-            g_cue_mix_env += cue_alpha * (tgt_mix   - g_cue_mix_env);
-            g_cue_gain_env += cue_alpha * (tgt_gain - g_cue_gain_env);
+            float df = tgt_pfl0 - g_pfl_env[0];
+            g_pfl_env[0] = (df > -1e-4f && df < 1e-4f) ? tgt_pfl0 : (g_pfl_env[0] + cue_alpha * df);
+            df = tgt_pfl1 - g_pfl_env[1];
+            g_pfl_env[1] = (df > -1e-4f && df < 1e-4f) ? tgt_pfl1 : (g_pfl_env[1] + cue_alpha * df);
+            df = tgt_split - g_split_env;
+            g_split_env = (df > -1e-4f && df < 1e-4f) ? tgt_split : (g_split_env + cue_alpha * df);
+            df = tgt_mix - g_cue_mix_env;
+            g_cue_mix_env = (df > -1e-4f && df < 1e-4f) ? tgt_mix : (g_cue_mix_env + cue_alpha * df);
+            df = tgt_gain - g_cue_gain_env;
+            g_cue_gain_env = (df > -1e-4f && df < 1e-4f) ? tgt_gain : (g_cue_gain_env + cue_alpha * df);
 
             float both = (g_pfl_env[0] < g_pfl_env[1]) ? g_pfl_env[0] : g_pfl_env[1];
             float c_trim = 1.0f - 0.293f * both;
@@ -1045,11 +1152,6 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer, snd_pcm_ufr
             float hpl = soft_limit((st_l * (1.0f - g_split_env) + sp_l * g_split_env) * g_cue_gain_env);
             float hpr = soft_limit((st_r * (1.0f - g_split_env) + sp_r * g_split_env) * g_cue_gain_env);
 
-            if (g_hw_format == SND_PCM_FORMAT_S16_LE) {
-                for (int c = 0; c < ch; c++) g_mix_buf16[i * ch + c] = 0;
-            } else {
-                for (int c = 0; c < ch; c++) g_mix_buf[i * ch + c] = 0;
-            }
             write_hw_sample(ch, i, m_off + 0, ml);
             write_hw_sample(ch, i, m_off + 1, mr);
             if (hp_off + 1 < ch) {
@@ -1063,9 +1165,11 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer, snd_pcm_ufr
             if (ph > s_peak_hp) s_peak_hp = ph;
         }
         uint32_t consumed = d2_used;
-        /* Keep ring bounded if Deck 2 burst ahead */
-        if (d2_avail - consumed > D2_RING_FRAMES / 2)
-            consumed = d2_avail - 2048;
+        /* Keep ring bounded with hysteresis if Deck 2 burst far ahead */
+        if (d2_avail > consumed && (d2_avail - consumed) > (D2_RING_FRAMES * 3) / 4) {
+            consumed = d2_avail - (D2_RING_FRAMES / 2);
+            g_d2_drop_count++;
+        }
         __sync_synchronize();
         g_d2_rpos = rp + consumed;
     } else {
@@ -1128,11 +1232,6 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer, snd_pcm_ufr
             int32_t ph = (int32_t)((hpl < 0.0f ? -hpl : hpl) * 8388607.0f);
             if (ph > s_peak_hp) s_peak_hp = ph;
 
-            if (g_hw_format == SND_PCM_FORMAT_S16_LE) {
-                for (int c = 0; c < ch; c++) g_mix_buf16[i * ch + c] = 0;
-            } else {
-                for (int c = 0; c < ch; c++) g_mix_buf[i * ch + c] = 0;
-            }
             write_hw_sample(ch, i, m_off + 0, ml);
             write_hw_sample(ch, i, m_off + 1, mr);
             if (hp_off + 1 < ch) {
@@ -1156,17 +1255,50 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer, snd_pcm_ufr
         const uint8_t *ptr = (const uint8_t *)out_ptr;
         snd_pcm_uframes_t remain = size;
         int retries = 0;
-        while (remain > 0 && retries < 3) {
+        while (remain > 0 && retries < 25) {
             snd_pcm_sframes_t w = real_snd_pcm_writei(g_real_playback, ptr, remain);
-            if (w < 0) {
+            if (w == -EAGAIN) {
+                /* NEVER call snd_pcm_prepare() on -EAGAIN (that wipes the DMA ring and sounds like static) */
+                g_eagain_count++;
+                retries++;
+                usleep(1000);
+                continue;
+            }
+            if (w == -EINTR) {
+                retries++;
+                continue;
+            }
+            if (w == -EPIPE) {
                 g_xrun_count++;
                 retries++;
                 if (real_snd_pcm_prepare)
                     real_snd_pcm_prepare(g_real_playback);
                 continue;
             }
+            if (w == -ESTRPIPE) {
+                g_xrun_count++;
+                retries++;
+                int rrc = real_snd_pcm_resume ? real_snd_pcm_resume(g_real_playback) : -EAGAIN;
+                if (rrc == -EAGAIN) {
+                    usleep(2000);
+                } else if (rrc < 0 && real_snd_pcm_prepare) {
+                    real_snd_pcm_prepare(g_real_playback);
+                }
+                continue;
+            }
+            if (w < 0) {
+                g_write_err_count++;
+                g_last_write_err = (long)w;
+                retries++;
+                if (g_write_err_count <= 5)
+                    alog("audioshim: writei error=%ld (retry %d)\n", (long)w, retries);
+                if (real_snd_pcm_prepare)
+                    real_snd_pcm_prepare(g_real_playback);
+                break;
+            }
             if (w == 0) {
                 retries++;
+                usleep(500);
                 continue;
             }
             written += w;
@@ -1174,19 +1306,21 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer, snd_pcm_ufr
             remain -= (snd_pcm_uframes_t)w;
         }
     } else {
-        usleep(size * 1000000 / 44100);
+        unsigned int rate = (g_hw_rate >= 8000) ? g_hw_rate : 44100;
+        usleep((unsigned int)(((uint64_t)size * 1000000ULL) / rate));
     }
 
     if ((g_write_count % 500) == 1) {
-        alog("audioshim: writei #%lu dev=%s hw=%dch/f%d/p%lu rbp=%dch/f%d/m%d d2=%dch/f%d/m%d hp=%dch/f%d/c%lu/live%d mix=%d pfl=%d%d%d%d split=%d cmix=%u cgain=%u frames=%lu written=%ld xruns=%lu peak_m=%d peak_hp=%d\n",
-             g_write_count, g_alsa_dev, ch, g_hw_format, g_hw_period,
+        alog("audioshim: writei #%lu dev=%s hw=%dch/f%d/r%u/p%lux%u rbp=%dch/f%d/m%d d2=%dch/f%d/m%d/ur%lu/dr%lu hp=%dch/f%d/c%lu/live%d mix=%d pfl=%d%d%d%d split=%d cmix=%u cgain=%u frames=%lu written=%ld xruns=%lu eagain=%lu werr=%lu/%ld peak_m=%d peak_hp=%d\n",
+             g_write_count, g_alsa_dev, ch, g_hw_format, g_hw_rate, g_hw_period, g_hw_periods,
              rbp_ch, g_rbp_format, g_rbp_msb24,
-             g_d2_channels, g_d2_format, g_d2_msb24,
+             g_d2_channels, g_d2_format, g_d2_msb24, g_d2_underrun_count, g_d2_drop_count,
              g_hp_channels, g_hp_format, g_hp_calls, hp_live,
              g_mix_decks,
              st.pfl[0] ? 1 : 0, st.pfl[1] ? 1 : 0, st.pfl[2] ? 1 : 0, st.pfl[3] ? 1 : 0,
              st.split_cue ? 1 : 0, st.cue_mix, st.cue_gain,
-             size, (long)written, g_xrun_count, s_peak_master, s_peak_hp);
+             size, (long)written, g_xrun_count, g_eagain_count, g_write_err_count, g_last_write_err,
+             s_peak_master, s_peak_hp);
         s_peak_master = 0;
         s_peak_hp = 0;
     }

@@ -1682,6 +1682,7 @@ static int g_jog_shift_mult = 12;
 static volatile unsigned long long g_view_pressed_ms = 0;
 static volatile int g_view_long_fired = 0;
 static volatile unsigned long long g_view_auto_src_ms = 0;
+static volatile int g_view_auto_dev = 0; /* 0=auto source, 1=k_usb1, 2=k_usb2 */
 static volatile unsigned long long g_menu_hold_until_ms = 0;
 static volatile unsigned long long g_eject_armed_until_ms = 0;
 
@@ -1721,36 +1722,97 @@ static void poll_hud_menu_req(void)
      int cfd = real_open("/tmp/dualboot_hud_cmd", O_RDONLY);
      if (cfd < 0)
           return;
-     char cmd[32];
-     ssize_t n = real_read(cfd, cmd, sizeof(cmd) - 1);
+     char buf[512];
+     ssize_t n = real_read(cfd, buf, sizeof(buf) - 1);
      real_close(cfd);
      (void)syscall(SYS_unlink, "/tmp/dualboot_hud_cmd");
      if (n <= 0)
           return;
-     cmd[n] = '\0';
-     while (n > 0 && (cmd[n - 1] == '\n' || cmd[n - 1] == '\r' || cmd[n - 1] == ' '))
-          cmd[--n] = '\0';
+     buf[n] = '\0';
 
-     int key = 0;
-     int ch = CH_GLOBAL;
-     if (strcmp(cmd, "source") == 0) {
-          key = g_keys.k_source; ch = CH_BROWSE_SIDE;
-     } else if (strcmp(cmd, "info") == 0) {
-          key = g_keys.k_info; ch = CH_GLOBAL;
-     } else if (strcmp(cmd, "taglist") == 0) {
-          key = g_keys.k_taglist; ch = CH_GLOBAL;
-     } else if (strcmp(cmd, "link") == 0) {
-          key = g_keys.k_link; ch = CH_BROWSE_SIDE;
-     } else if (strcmp(cmd, "rekordbox") == 0) {
-          key = g_keys.k_rekordbox; ch = CH_BROWSE_SIDE;
-     } else if (strcmp(cmd, "mic") == 0) {
-          key = g_keys.k_mic; ch = CH_GLOBAL;
+     int scroll_acc = 0;
+     char *p = buf;
+     while (*p) {
+          while (*p == '\n' || *p == '\r' || *p == ' ' || *p == '\t') p++;
+          if (!*p) break;
+          char *cmd = p;
+          while (*p && *p != '\n' && *p != '\r') p++;
+          char *end = p;
+          if (*p) *p++ = '\0';
+          while (end > cmd && (end[-1] == ' ' || end[-1] == '\t'))
+               *--end = '\0';
+          if (!*cmd) continue;
+
+          if (strncmp(cmd, "scroll:", 7) == 0) {
+               const char *s = cmd + 7;
+               int neg = 0;
+               if (*s == '-') { neg = 1; s++; }
+               else if (*s == '+') { s++; }
+               int d = db_atoi(s);
+               if (d <= 0) d = 1;
+               if (d > 8) d = 8;
+               scroll_acc += neg ? -d : d;
+               continue;
+          }
+          if (strcmp(cmd, "sel") == 0) {
+               send_rx_key(g_keys.k_selector, OP_PRESS, CH_BROWSE_SIDE, 0);
+               send_rx_key(g_keys.k_selector, OP_RELEASE, CH_BROWSE_SIDE, 0);
+               klog("knobshim2: HUD cmd 'sel' -> k_selector=0x%04x\n", g_keys.k_selector);
+               continue;
+          }
+          if (strcmp(cmd, "back") == 0) {
+               send_rx_key(g_keys.k_back, OP_PRESS, CH_BROWSE_SIDE, 0);
+               send_rx_key(g_keys.k_back, OP_RELEASE, CH_BROWSE_SIDE, 0);
+               klog("knobshim2: HUD cmd 'back' -> k_back=0x%04x\n", g_keys.k_back);
+               continue;
+          }
+          if (strcmp(cmd, "browse") == 0 || strcmp(cmd, "browse_src") == 0 ||
+              strcmp(cmd, "browse_usb1") == 0 || strcmp(cmd, "browse_usb2") == 0) {
+               int want_dev = 0;
+               if (strcmp(cmd, "browse_usb1") == 0) want_dev = 1;
+               else if (strcmp(cmd, "browse_usb2") == 0) want_dev = 2;
+               send_rx_key(g_keys.k_browse, OP_PRESS, CH_GLOBAL, 0);
+               send_rx_key(g_keys.k_browse, OP_RELEASE, CH_GLOBAL, 0);
+               if (want_dev == 1) {
+                    send_rx_key(g_keys.k_usb1, OP_PRESS, CH_BROWSE_SIDE, 0);
+                    send_rx_key(g_keys.k_usb1, OP_RELEASE, CH_BROWSE_SIDE, 0);
+               } else if (want_dev == 2) {
+                    send_rx_key(g_keys.k_usb2, OP_PRESS, CH_BROWSE_SIDE, 0);
+                    send_rx_key(g_keys.k_usb2, OP_RELEASE, CH_BROWSE_SIDE, 0);
+               }
+               g_view_auto_dev = want_dev;
+               g_view_auto_src_ms = now_ms() + 220ULL;
+               klog("knobshim2: HUD cmd '%s' -> k_browse=0x%04x (auto_dev=%d)\n",
+                    cmd, g_keys.k_browse, want_dev);
+               continue;
+          }
+
+          int key = 0;
+          int ch = CH_GLOBAL;
+          if (strcmp(cmd, "source") == 0) {
+               key = g_keys.k_source; ch = CH_BROWSE_SIDE;
+          } else if (strcmp(cmd, "info") == 0) {
+               key = g_keys.k_info; ch = CH_GLOBAL;
+          } else if (strcmp(cmd, "taglist") == 0) {
+               key = g_keys.k_taglist; ch = CH_GLOBAL;
+          } else if (strcmp(cmd, "link") == 0) {
+               key = g_keys.k_link; ch = CH_BROWSE_SIDE;
+          } else if (strcmp(cmd, "rekordbox") == 0) {
+               key = g_keys.k_rekordbox; ch = CH_BROWSE_SIDE;
+          } else if (strcmp(cmd, "mic") == 0) {
+               key = g_keys.k_mic; ch = CH_GLOBAL;
+          }
+          if (key != 0) {
+               send_rx_key(key, OP_PRESS, ch, 0);
+               send_rx_key(key, OP_RELEASE, ch, 0);
+               klog("knobshim2: HUD cmd '%s' -> key=0x%04x ch=%d (model=%s)\n",
+                    cmd, key, ch, g_model == MODEL_XZ ? "xz" : "rx3");
+          }
      }
-     if (key != 0) {
-          send_rx_key(key, OP_PRESS, ch, 0);
-          send_rx_key(key, OP_RELEASE, ch, 0);
-          klog("knobshim2: HUD cmd '%s' -> key=0x%04x ch=%d (model=%s)\n",
-               cmd, key, ch, g_model == MODEL_XZ ? "xz" : "rx3");
+     if (scroll_acc != 0) {
+          if (scroll_acc > 12) scroll_acc = 12;
+          if (scroll_acc < -12) scroll_acc = -12;
+          rot_clamped(g_keys.k_selector, CH_BROWSE_SIDE, scroll_acc * knob_scale);
      }
 }
 
@@ -3142,12 +3204,22 @@ static void *usb_auto_thread(void *arg)
                }
           }
 
-          /* Auto-open Source list if VIEW landed on empty "Please select source" screen */
+          /* Auto-open target USB drive or Source list if VIEW/MOUNTS landed on empty screen */
           if (g_view_auto_src_ms > 0 && now_ms() >= g_view_auto_src_ms) {
+               int want_dev = g_view_auto_dev;
                g_view_auto_src_ms = 0;
+               g_view_auto_dev = 0;
                uintptr_t mode_addr = (g_model == MODEL_XZ) ? 0x0224e5f4UL : 0x326f8b8UL;
                uintptr_t dev_addr  = (g_model == MODEL_XZ) ? 0x0224e5f8UL : 0x326f8bcUL;
-               if (addr_mapped(mode_addr) && addr_mapped(dev_addr)) {
+               if (want_dev == 1 && m1) {
+                    send_rx_key(g_keys.k_usb1, OP_PRESS, CH_BROWSE_SIDE, 0);
+                    send_rx_key(g_keys.k_usb1, OP_RELEASE, CH_BROWSE_SIDE, 0);
+                    klog("knobshim2: auto-browse selected USB1 (k_usb1=0x%04x)\n", g_keys.k_usb1);
+               } else if (want_dev == 2 && m2) {
+                    send_rx_key(g_keys.k_usb2, OP_PRESS, CH_BROWSE_SIDE, 0);
+                    send_rx_key(g_keys.k_usb2, OP_RELEASE, CH_BROWSE_SIDE, 0);
+                    klog("knobshim2: auto-browse selected USB2 (k_usb2=0x%04x)\n", g_keys.k_usb2);
+               } else if (addr_mapped(mode_addr) && addr_mapped(dev_addr)) {
                     volatile uint32_t *p_mode = (volatile uint32_t *)mode_addr;
                     volatile uint32_t *p_dev  = (volatile uint32_t *)dev_addr;
                     if (*p_mode == 12 && *p_dev == 0 && (m1 || m2)) {

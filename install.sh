@@ -32,6 +32,8 @@
 #   --xz-mods=LIST        Modules to enable for XDJ-XZ: stems,themes,games,all,none (default: all)
 #   --require-xz-mods     Fail build if XZ-Mods cannot be built (default: warn & continue)
 #   --xz-mods-src=DIR     Use existing local OpticMystic/xdj-xz-toolkit clone instead of cloning
+#   --with-openplatter    Build & include standalone OpenPlatter v1.0.0 by DJPD66 (XDJ-AZ inspired)
+#   --no-openplatter      Skip building OpenPlatter
 #   --clean-build         Clean stale build outputs (.cache/directfb-build, deploy/, DOWGRANIA/) before rebuilding
 #   --keep-gpl-tmp        Keep temporary unpacked GPL files in <output-dir>/.gpl-tmp-<model>
 #   -h, --help            Show this help
@@ -73,6 +75,8 @@ XZ_MODS_EXPLICIT=0
 REQUIRE_XZ_MODS=0
 XZ_MODS_SRC_OPT=""
 XZ_MODS_MODULES="all"
+WITH_OPENPLATTER=1
+OPENPLATTER_EXPLICIT=0
 
 for arg in "$@"; do
     case "$arg" in
@@ -90,6 +94,8 @@ for arg in "$@"; do
         --xz-mods=*)         XZ_MODS_MODULES="${arg#*=}"; WITH_XZ_MODS=1; XZ_MODS_EXPLICIT=1 ;;
         --require-xz-mods)   WITH_XZ_MODS=1; REQUIRE_XZ_MODS=1; XZ_MODS_EXPLICIT=1 ;;
         --xz-mods-src=*)     WITH_XZ_MODS=1; XZ_MODS_SRC_OPT="${arg#*=}"; XZ_MODS_EXPLICIT=1 ;;
+        --with-openplatter)  WITH_OPENPLATTER=1; OPENPLATTER_EXPLICIT=1 ;;
+        --no-openplatter)    WITH_OPENPLATTER=0; OPENPLATTER_EXPLICIT=1 ;;
         --clean-build)       CLEAN_BUILD=1 ;;
         --keep-gpl-tmp)      KEEP_GPL_TMP=1 ;;
         -h|--help)
@@ -114,16 +120,18 @@ done
 
 if [ -z "$TARGET" ]; then
     if [ -t 0 ]; then
-        echo "Select target Pioneer firmware to download/build:"
+        echo "Select target firmware / runtime to download/build:"
         echo "  1) XDJ-XZ  (v1.26)"
         echo "  2) XDJ-RX3 (v1.20)"
         echo "  3) All     (XDJ-XZ + XDJ-RX3 unified Dual OS bundle)"
-        printf "Choice [1-3, default 3]: "
+        echo "  4) OpenPlatter ONLY (v1.0.0 by DJPD66, XDJ-AZ standalone, no Pioneer FW needed)"
+        printf "Choice [1-4, default 3]: "
         read -r CHOICE || CHOICE="3"
         case "$CHOICE" in
             1) TARGET="xz" ;;
             2) TARGET="rx3" ;;
             ""|3) TARGET="all" ;;
+            4) TARGET="openplatter"; WITH_OPENPLATTER=1; OPENPLATTER_EXPLICIT=1 ;;
             *) echo "!! invalid choice: $CHOICE" >&2; exit 2 ;;
         esac
     else
@@ -132,9 +140,9 @@ if [ -z "$TARGET" ]; then
 fi
 
 case "$TARGET" in
-    rx3|xz|all) ;;
+    rx3|xz|all|openplatter) ;;
     *)
-        echo "!! invalid --target='$TARGET'. Expected rx3, xz, or all." >&2
+        echo "!! invalid --target='$TARGET'. Expected rx3, xz, all, or openplatter." >&2
         exit 2
         ;;
 esac
@@ -200,6 +208,21 @@ if [ "$SKIP_BUILD" -eq 0 ] && [ "$XZ_MODS_EXPLICIT" -eq 0 ] && [ -t 0 ]; then
                 *) echo "!! nieznany wybor '$XZ_MOD_ANS' — domyslnie 2 (XDJ-XZ + XZ-Mods: all)" >&2; WITH_XZ_MODS=1; XZ_MODS_MODULES="all" ;;
             esac
             ;;
+    esac
+fi
+
+# Interactive prompt asking whether to install standalone OpenPlatter v1.0.0 by DJPD66 (XDJ-AZ inspired)
+if [ "$SKIP_BUILD" -eq 0 ] && [ "$OPENPLATTER_EXPLICIT" -eq 0 ] && [ -t 0 ]; then
+    echo
+    echo "Czy zainstalowac dodatkowe oprogramowanie OpenPlatter v1.0.0 by DJPD66?"
+    echo "  (Autorski system 1:1 inspirowany XDJ-AZ + funkcje CDJ-3000, >2 dyski, blokada SATA,"
+    echo "   Engine DJ + Rekordbox stary/nowy, ekrany jog/FX, Color FX, Stems, 60 FPS)"
+    printf "Zainstalowac OpenPlatter? [T/n, domyslnie T]: "
+    read -r PP_ANS || PP_ANS="T"
+    case "$PP_ANS" in
+        n|N|nie|NIE|no|NO|0) WITH_OPENPLATTER=0 ;;
+        ""|t|T|tak|TAK|y|Y|yes|YES|1) WITH_OPENPLATTER=1 ;;
+        *) WITH_OPENPLATTER=1 ;;
     esac
 fi
 
@@ -793,7 +816,28 @@ case "$TARGET" in
         prepare_model_firmware xz
         prepare_model_firmware rx3
         ;;
+    openplatter)
+        echo "[=] target=openplatter — skipping Pioneer firmware downloads"
+        ;;
 esac
+
+build_openplatter() {
+    [ "$WITH_OPENPLATTER" -eq 1 ] || return 0
+    if [ ! -f "$REPO_ROOT/openplatter/Makefile" ]; then
+        echo "[!] openplatter/Makefile not found — skipping OpenPlatter"
+        return 0
+    fi
+    echo
+    echo "[+] building OpenPlatter v1.0.0 by DJPD66 (ARM32 standalone, XDJ-AZ inspired)..."
+    mkdir -p "$REPO_ROOT/deploy/prime4-enginex/rkb/assets"
+    if make -C "$REPO_ROOT/openplatter" arm; then
+        cp -f "$REPO_ROOT/openplatter/openplatter" "$REPO_ROOT/deploy/prime4-enginex/rkb/assets/openplatter"
+        chmod 0755 "$REPO_ROOT/deploy/prime4-enginex/rkb/assets/openplatter"
+        echo "[+] OpenPlatter built -> deploy/prime4-enginex/rkb/assets/openplatter"
+    else
+        echo "!! WARNING: could not cross-compile OpenPlatter ARM32 (install gcc-arm-linux-gnueabi or gcc-arm-linux-gnueabihf)" >&2
+    fi
+}
 
 # -----------------------------------------------------------------------------
 # Step 3b: Compile shims, patched rbp-audio, DirectFB & package EngineX bundle
@@ -883,6 +927,10 @@ if [ "$SKIP_BUILD" -eq 0 ] && { [ -n "$XZ_ROOTFS_READY" ] || [ -n "$RX3_ROOTFS_R
     bash "$REPO_ROOT/scripts/build-enginex-prime4.sh" $BUILD_ARGS
     verify_built_bundle
 
+fi
+
+if [ "$SKIP_BUILD" -eq 0 ] && [ "$WITH_OPENPLATTER" -eq 1 ]; then
+    build_openplatter
 fi
 
 # -----------------------------------------------------------------------------

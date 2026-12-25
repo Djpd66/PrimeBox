@@ -54,6 +54,13 @@ else
     warn "deploy/prime4-enginex/rkb not found; run the build first"
 fi
 
+if [ -x "$REPO_ROOT/openplatter/openplatter" ]; then
+    mkdir -p "$OUT/data/enginex/rkb/assets"
+    cp -f "$REPO_ROOT/openplatter/openplatter" "$OUT/data/enginex/rkb/assets/openplatter"
+    chmod 0755 "$OUT/data/enginex/rkb/assets/openplatter"
+    log "included OpenPlatter v1.0.0 by DJPD66 -> data/enginex/rkb/assets/openplatter"
+fi
+
 MOD_VER=""
 if [ -f "$REPO_ROOT/mods/dual-os-switch/mod.json" ] && command -v python3 >/dev/null 2>&1; then
     MOD_VER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$REPO_ROOT/mods/dual-os-switch/mod.json" 2>/dev/null || true)"

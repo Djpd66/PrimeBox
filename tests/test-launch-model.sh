@@ -31,6 +31,10 @@ printf 'rx3\n' > "$TMP/rx3"
 printf 'xz\n' > "$TMP/xz"
 [ "$(resolve "$TMP/xz")" = "xz" ] || fail "xz marker not honoured"
 
+# 2b. openplatter selected in the helper-written file.
+printf 'openplatter\n' > "$TMP/pp"
+[ "$(resolve "$TMP/pp")" = "openplatter" ] || fail "openplatter marker not honoured"
+
 # 3. Trailing whitespace/CRLF from a hand-edited file still works.
 printf 'xz\r\n' > "$TMP/xz-crlf"
 [ "$(resolve "$TMP/xz-crlf")" = "xz" ] || fail "CRLF marker not honoured"
@@ -70,12 +74,12 @@ if ! cmp -s "$LAUNCH" "$REPO_ROOT/deploy/prime4-enginex/rkb/launch.sh"; then
     fail "deploy/prime4-enginex/rkb/launch.sh differs from scripts/device/enginex-rkb/launch.sh"
 fi
 
-# 9. meta.json advertises both models (what makes the 1.1.0+ UI show RX3 + XZ).
+# 9. meta.json advertises all three models (RX3, XZ, OpenPlatter).
 python3 - "$REPO_ROOT/scripts/device/enginex-rkb/meta.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 ids = {m["id"] for m in d.get("models", [])}
-assert ids == {"rx3", "xz"}, f"models = {ids}"
+assert ids == {"rx3", "xz", "openplatter"}, f"models = {ids}"
 PY
 
 # 10. Deploy copies of fix-dev.sh and usb-watch.sh must stay byte-identical

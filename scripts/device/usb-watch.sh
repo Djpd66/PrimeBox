@@ -1343,8 +1343,10 @@ run() {
                 log "swap: empty target device"
               elif [ "$cur1" = "$sw_dev" ]; then
                 log "swap: $sw_dev already active with full playlists on usb1"
+                printf 'browse_usb1\n' >> /tmp/dualboot_hud_cmd 2>/dev/null || true
               elif [ "$hub2_active" -eq 0 ] && [ "$cur2" = "$sw_dev" ]; then
                 log "swap: $sw_dev already active with full playlists on usb2"
+                printf 'browse_usb2\n' >> /tmp/dualboot_hud_cmd 2>/dev/null || true
               else
                 target_slot=2
                 if [ "$hub2_active" -eq 0 ] && [ -n "$cur2" ] && is_internal_drive "$cur2" && [ -n "$cur1" ] && ! is_internal_drive "$cur1"; then
@@ -1370,6 +1372,7 @@ run() {
                         need_eng2=2
                       fi
                       log "swap[usb2]: pinned $sw_dev with full playlists (usb1='$cur1' untouched)"
+                      ( sleep 0.4; printf 'browse_usb2\n' >> /tmp/dualboot_hud_cmd 2>/dev/null || true ) &
                     else
                       log "swap[usb2]: FAILED to attach $sw_dev (rc=$src)"
                     fi
@@ -1394,6 +1397,7 @@ run() {
                         need_eng1=2
                       fi
                       log "swap[usb1]: pinned $sw_dev with full playlists"
+                      ( sleep 0.4; printf 'browse_usb1\n' >> /tmp/dualboot_hud_cmd 2>/dev/null || true ) &
                     else
                       log "swap[usb1]: FAILED to attach $sw_dev (rc=$src)"
                     fi
